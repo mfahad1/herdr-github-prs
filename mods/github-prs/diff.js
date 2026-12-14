@@ -51,6 +51,8 @@ const ROW = 20;
 
 // Where code starts in a row: marker 8 + number 38 (+ 38 unified) + sign 10, each followed by an 8px gap.
 const UNI_X0 = 126, SPLIT_X0 = 80;
+// The split divider stays between 15% and 85% of the width.
+const clampSplit = (r) => Math.min(0.85, Math.max(0.15, r));
 // Selected code: the blue the terminal selection uses (the theme's own selection color is too faint on the tinted rows).
 const SELECT_BG = "#67a5e8";
 
@@ -126,7 +128,8 @@ export default class PrDiff extends View {
     try { this.splitView = localStorage.getItem("view") !== "unified"; } catch { this.splitView = true; }
     // Text selection is drawn here, not by GPUI: rows in a virtual list can't hold one. Lines wrap at a
     // column count from the measured character width, so a pointer maps to a row and character.
-    this.cw = 6.9; this.diffW = 0; this.sel = null; this.dragging = false; this.downInText = false;
+    this.cw = 6.9; this.diffW = 0; this.sel = null; this.dragging = false; this.downInText = false; this.resizing = false;
+    try { this.splitAt = clampSplit(Number(localStorage.getItem("split-at")) || 0.5); } catch { this.splitAt = 0.5; }
     this.scroll = VirtualListScrollHandle.new(); this.keys = cx.focus_handle();
     this.pr = null; this.pending = null; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
     this.note = TextareaState.new({ placeholder: "Comment on this line (⌘↩ adds the draft)", rows: 4 });
@@ -217,17 +220,21 @@ export default class PrDiff extends View {
   }
 
   // The picked file's rows wrapped at `cols` columns: lines per row and each row's top, cached per width.
+  // Width of the split view's left half; the divider between the halves is draggable.
+  leftW() { return Math.round(this.diffW * this.splitAt); }
+
+  // Split: each half wraps at its own width. `cols` is the left (or only) side's, `colsR` the right's.
   layout(file) {
-    const split = this.splitView, x0 = split ? SPLIT_X0 : UNI_X0;
-    const cols = Math.max(20, Math.floor(((split ? this.diffW / 2 : this.diffW) - x0 - 12) / this.cw));
-    const key = `${split}:${cols}`;
+    const split = this.splitView, fit = (w, x0) => Math.max(20, Math.floor((w - x0 - 12) / this.cw));
+    const cols = split ? fit(this.leftW(), SPLIT_X0) : fit(this.diffW, UNI_X0), colsR = split ? fit(this.diffW - this.leftW(), SPLIT_X0) : cols;
+    const key = `${split}:${cols}:${colsR}`;
     if (file.lay?.key === key) return file.lay;
-    const n = (s) => (s == null ? 1 : Math.max(1, Math.ceil(s.length / cols)));
+    const n = (s, c) => (s == null ? 1 : Math.max(1, Math.ceil(s.length / c)));
     const lines = (split ? file.split : file.rows).map((r) => split
-      ? (r.left || r.right ? Math.max(n(sideText(r, "L")), n(sideText(r, "R"))) : 1) : n(sideText(r, "U")));
+      ? (r.left || r.right ? Math.max(n(sideText(r, "L"), cols), n(sideText(r, "R"), colsR)) : 1) : n(sideText(r, "U"), cols));
     const tops = []; let y = 0;
     for (const l of lines) { tops.push(y); y += l * ROW; }
-    return (file.lay = { key, cols, lines, tops, sizes: lines.map((l) => l * ROW) });
+    return (file.lay = { key, cols, colsR, lines, tops, sizes: lines.map((l) => l * ROW) });
   }
 
   // Pointer → { side, row, off }. Event positions are window px; rows and scroll are in written px.
@@ -237,11 +244,11 @@ export default class PrDiff extends View {
     let lo = 0, hi = lay.tops.length - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lay.tops[m] <= y) lo = m; else hi = m - 1; }
     const line = Math.min(lay.lines[lo] - 1, Math.max(0, Math.floor((y - lay.tops[lo]) / ROW)));
-    const half = this.diffW / 2;
+    const half = this.leftW();
     const side = !this.splitView ? "U" : this.dragging ? this.sel.side : x < half ? "L" : "R";
-    const x0 = this.splitView ? (side === "R" ? half : 0) + SPLIT_X0 : UNI_X0;
-    const col = Math.max(0, Math.min(lay.cols, Math.round((x - x0) / this.cw)));
-    return { side, row: lo, off: line * lay.cols + col, inText: x >= x0 - 4 };
+    const x0 = this.splitView ? (side === "R" ? half : 0) + SPLIT_X0 : UNI_X0, cols = side === "R" ? lay.colsR : lay.cols;
+    const col = Math.max(0, Math.min(cols, Math.round((x - x0) / this.cw)));
+    return { side, row: lo, off: line * cols + col, inText: x >= x0 - 4 };
   }
 
   // The selection in reading order, or null when empty.
@@ -267,6 +274,13 @@ export default class PrDiff extends View {
     if (!file || !this.range()) return;
     cx.write_to_clipboard(this.selectedText(file));
     notify({ title: "Copied", level: "success", timeout: 1200 });
+  }
+
+  resize(e, cx) {
+    if (e.pressed_button !== "left" || !e.local_position || !this.diffW) return;
+    const r = clampSplit(e.local_position.x / (settings().zoom ?? 1) / this.diffW);
+    if (Math.abs(r - this.splitAt) * this.diffW < 1) return;
+    this.splitAt = r; cx.notify();
   }
 
   // Press in the code starts a selection (2 clicks: word, 3: line); press on the line numbers picks the line to comment on.
@@ -367,10 +381,11 @@ export default class PrDiff extends View {
 
   splitRow(r, t, i) {
     if (!r.left && !r.right) return this.diffRow(r, t, i);
-    const cols = this.layout(this.files[this.pick]).cols;
+    const lay = this.layout(this.files[this.pick]), leftW = this.leftW();
     const half = (side, edge) => {
+      const cols = edge ? lay.cols : lay.colsR;
       const el = (side ? this.line(edge ? "LEFT" : "RIGHT", side.n, t) : h_flex())
-        .flex_1().min_w(0).min_h(ROW).items_start().gap(8).when(edge, (e) => e.border_r(1).border_color(t.border));
+        .when(edge, (e) => e.w(leftW).flex_none()).when(!edge, (e) => e.flex_1()).min_w(0).min_h(ROW).items_start().gap(8).when(edge, (e) => e.border_r(1).border_color(t.border));
       if (!side) return el.bg(t.raised + "80");
       return el.when(side.kind === "+", (e) => e.bg(t.ansi2 + "18")).when(side.kind === "-", (e) => e.bg(t.ansi1 + "18"))
         .child(h_flex().w(38).h(ROW).flex_none().justify_end().text_color(t.dim).child(String(side.n)))
@@ -466,8 +481,11 @@ export default class PrDiff extends View {
         else if (e.keystroke === "escape" && this.sel) { this.sel = null; cx.notify(); cx.stop_propagation(); }
       })
       .on_mouse_down("left", (e, cx) => this.press(e, cx))
-      .on_window_mouse_move((e, cx) => this.drag(e, cx))
-      .on_window_mouse_up("left", () => { this.dragging = false; })
+      .on_window_mouse_move((e, cx) => this.resizing ? this.resize(e, cx) : this.drag(e, cx))
+      .on_window_mouse_up("left", () => {
+        this.dragging = false;
+        if (this.resizing) { this.resizing = false; try { localStorage.setItem("split-at", String(this.splitAt)); } catch {} }
+      })
       // Measures one character of the code font, so wrapping and the pointer agree with what's drawn.
       .child(h_flex().absolute().top(0).left(0).h(0).overflow_hidden()
         .child(div().id("pr-cw").flex_none().whitespace_nowrap().child("0".repeat(100))
@@ -475,7 +493,16 @@ export default class PrDiff extends View {
       .when(!!file && this.diffW > 0, (e) => e.child(v_virtual_list(list_id, rows.length, sizes, (i) => String(i),
           (range) => rows.slice(range.start, range.end).map((r, j) => draw(r, range.start + j)))
         .track_scroll(this.scroll).on_item_click((key, cx) => this.clickRow(Number(key), cx)).size_full()))
-      .child(Scrollbar.vertical(list_id).absolute().inset_0());
+      .child(Scrollbar.vertical(list_id).absolute().inset_0())
+      // The split divider: drag to widen a half, double-click for 50/50.
+      .when(split && !!file && this.diffW > 0, (e) => e.child(div().id("pr-divider").absolute().top(0).bottom(0).left(this.leftW() - 3).w(7)
+        .cursor_col_resize().when(this.resizing, (s) => s.bg(t.accent + "66")).hover((s) => s.bg(t.accent + "44"))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          if (e.click_count >= 2) { this.splitAt = 0.5; try { localStorage.setItem("split-at", "0.5"); } catch {} }
+          else this.resizing = true;
+          cx.notify();
+        })));
 
     const bar = h_flex().h(34).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
       .child(div().id("pr-files-toggle").flex_1().min_w(0).h(26).px(8).flex().items_center().gap(6).rounded(6).cursor_pointer()

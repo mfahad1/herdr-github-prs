@@ -1,6 +1,6 @@
 // Open pull requests from the repos in ~/.config/herdr-app/github-prs.json, grouped: this worktree's, ones you
 // review (only with the optional "jira" section), yours, then each repo. The file is re-read on every refresh.
-// Search matches title, author, number, branch or ticket key. Diff shows the PR in this panel (diff.js).
+// Search matches title, author, number, branch or ticket key. Diff shows the PR in this panel (diff.js); its split view has a draggable divider.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
 import { exec, theme, notify, props, shared, setShared, settings, panes, spaces, focused, appHome, home, readTextFile, writeTextFile, nextCommand } from "herdr";

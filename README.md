@@ -50,6 +50,8 @@ Split view of [facebook/react#38738](https://github.com/facebook/react/pull/3873
 
 ![Split diff](screenshots/split.png)
 
+Drag the line between the two halves to give either side more room. Double-click it to go back to half and half.
+
 Unified view:
 
 ![Unified diff](screenshots/unified.png)

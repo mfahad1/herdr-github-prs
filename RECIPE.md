@@ -23,7 +23,7 @@ A right-hand panel that lists the open pull requests of the repos you name, grou
 - A header with the PR title, `repo#123 · N files +adds −dels`, and the buttons Review (N), Refresh, GitHub, and "Expand ⌘`" (in the panel) or "Hide ⌘`" (in the modal).
 - A 34px bar. On the left, a file button with a chevron, `i/N` and the file's path; it shows or hides the file list. On the right: "Copy ⌘C" (while code is selected), Split or Unified, ↑ and ↓ (previous and next file).
 - A 210px file list. Each file shows its status letter (A `ansi2`, D `ansi1`, R `accent`, M `blocked`), its name, `+`/`−` counts and its folder.
-- The diff in the settings font at 11.5px, 20px per line. Line numbers, a `+`/`−` sign, and added and removed lines tinted `ansi2` or `ansi1` at alpha `18`. Hunk headers sit on a `raised` row. Long lines wrap. Split view pairs each run of deletions with the additions after it.
+- The diff in the settings font at 11.5px, 20px per line. Line numbers, a `+`/`−` sign, and added and removed lines tinted `ansi2` or `ansi1` at alpha `18`. Hunk headers sit on a `raised` row. Long lines wrap. Split view pairs each run of deletions with the additions after it. A 7px divider between the halves shows a column-resize cursor and an `accent` tint on hover. Dragging it moves the split between 15% and 85% of the width, each half wraps at its own width, and the position is saved (`localStorage` "split-at"). Double-click it for 50/50.
 - Selected code is shaded `#67a5e8`.
 - A ▸ marks the line you're commenting on, and a ● marks lines that already have a draft.
 - The modal fills the window less 40px, with 10px corners, a border and a large shadow.
