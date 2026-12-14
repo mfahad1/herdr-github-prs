@@ -1,0 +1,9 @@
+{
+  "place": "right",
+  "size": 380,
+  "title": "GitHub",
+  "palette": [
+    { "title": "GitHub: show or hide the PR diff", "command": "github-prs.toggle", "words": "pull request review diff" },
+    { "title": "GitHub: refresh pull requests", "command": "github-prs.refresh", "words": "pull request" }
+  ]
+}

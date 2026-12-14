@@ -1,0 +1,86 @@
+# GitHub PRs
+
+A right-hand panel that lists the open pull requests of the repos you name, grouped so the PR you're working on and the ones you review come first. Pick one and its diff opens in the panel. Expand it into a full-window modal that ⌘` hides and shows without losing your place. In the diff you can select and copy code, write draft review comments and post the review.
+
+![GitHub PRs](preview.png)
+
+## What you see
+
+**The panel** (docks right, 380px):
+
+- A 42px header: "GitHub", a small bordered badge with the open count ("168 open"), and a dim "Refresh" link on the right. It reads "Loading…" while a refresh runs.
+- A 30px search field with 8px corners. Its border turns `accent` while you type. Placeholder: "Search title, #, branch or ticket · @author".
+- Collapsible groups. Each has a 30px header with a 12px chevron, a semibold 12.5px label and a dim count:
+  1. **This worktree · `<branch>`**: the PR whose repo and branch match the focused pane. Always open, and only there when such a PR exists.
+  2. **Reviewing (Jira)**: PRs whose ticket key is in your Jira review query. Only shown when Jira is configured. Keys with no open PR appear as dim notes, and a Jira failure appears as a red note.
+  3. **Mine**: PRs you authored.
+  4. One group per configured repo, labeled with the repo name.
+- PR rows with 8px corners. The title is 12.5px and truncated. Under it, an 11px line: a 7px CI dot (`ansi2` passing, `ansi1` failed or errored, `blocked` pending, `dim` none), `repo#123`, the author, a "draft" badge, `✓N` approvals, a red "changes" when changes were requested, then `+adds` in `ansi2`, `−dels` in `ansi1` and the age (`12m`, `3h`, `2d`).
+- With no config file, the panel shows the path to create and an example config instead.
+
+**The diff** (in the panel, or the modal):
+
+- A header with the PR title, `repo#123 · N files +adds −dels`, and the buttons Review (N), Refresh, GitHub, and "Expand ⌘`" (in the panel) or "Hide ⌘`" (in the modal).
+- A 34px bar. On the left, a file button with a chevron, `i/N` and the file's path; it shows or hides the file list. On the right: "Copy ⌘C" (while code is selected), Split or Unified, ↑ and ↓ (previous and next file).
+- A 210px file list. Each file shows its status letter (A `ansi2`, D `ansi1`, R `accent`, M `blocked`), its name, `+`/`−` counts and its folder.
+- The diff in the settings font at 11.5px, 20px per line. Line numbers, a `+`/`−` sign, and added and removed lines tinted `ansi2` or `ansi1` at alpha `18`. Hunk headers sit on a `raised` row. Long lines wrap. Split view pairs each run of deletions with the additions after it.
+- Selected code is shaded `#67a5e8`.
+- A ▸ marks the line you're commenting on, and a ● marks lines that already have a draft.
+- The modal fills the window less 40px, with 10px corners, a border and a large shadow.
+
+## How it behaves
+
+- The PR list refreshes every 2 minutes and on Refresh. The config file is read again on every refresh. While there's no config, the panel checks for it every 5 seconds.
+- The "This worktree" group follows the focused pane within a second. Inside every group, the worktree's PR sorts first, then PRs you review, then the rest by last update.
+- Search matches every word: `@name` against the author, anything else against title, number, branch or ticket key. Groups with no match disappear.
+- Clicking a group header opens or closes it, and the panel remembers which ones are open. Clicking a PR opens it to show its branch and the actions: **Diff**, **Open** (system browser), **Copy link**, **`KEY` → In Review** (moves the Jira ticket; only with Jira), and **Approve**, which asks "Confirm approve" first and isn't offered on your own PRs.
+- **Diff** shows the PR in the panel, with "← Pull requests" to go back. **Expand** opens it in the modal.
+- ⌘` hides and shows the modal. Hidden, it draws nothing, so the window works normally underneath, and showing it again returns the same file, scroll and selection. The first ⌘` opens the modal on the last PR you viewed.
+- In the code, drag to select across lines. Double-click selects a word and triple-click a line. Shift-click extends the selection, ⌘C copies it, and Esc clears it. In split view a selection stays on the side where it started. Copied text has no line numbers or `+`/`−` signs.
+- Clicking a line number picks that line for a comment. A box opens under the diff (⌘↩ adds the draft), with a switch between old and new side for changed lines. Drafts go into your pending GitHub review right away, but others can't see them until you post.
+- **Review (N)** lists your drafts with × to delete each one, a summary box, and Comment, Request changes and Approve. GitHub wants a summary for Comment and Request changes and shows its error if there's none. Each button turns into "Post Comment?" (and so on) and posts on the second click. Request changes and Approve aren't offered on your own PRs.
+- The palette has "GitHub: show or hide the PR diff" and "GitHub: refresh pull requests".
+
+## Built from
+
+- `mods/github-prs/main.js`, the panel. With `props.full` it is the modal instead: a window overlay (`kind: "window"`, `frame: "none"`, `key: "github-pr-full"`, `keep: true`) that renders an empty `div()` while hidden.
+- `mods/github-prs/diff.js`, the diff view (`PrDiff`), plus `openFull`, `toggleFull` and `openUrl`.
+- Config: `~/.config/herdr-app/github-prs.json`, outside the mod folder so updates don't overwrite it:
+
+  ```json
+  {
+    "repos": ["owner/repo", "owner/other-repo"],
+    "jira": {
+      "projects": ["ABC"],
+      "reviewing": "Reviewer = currentUser() AND statusCategory != Done",
+      "inReview": "In Review"
+    }
+  }
+  ```
+
+  `repos` is required. `jira` is optional: `projects` are the ticket prefixes found in branch names and titles, `reviewing` is the JQL for tickets you review, and `inReview` is the status the move button sets.
+- Programs: `gh` (signed in), `git`, and optionally [jira-cli](https://github.com/ankitpokhrel/jira-cli) as `jira`. Open uses `open`, `xdg-open` or `rundll32` by platform.
+- GitHub data comes from `gh api graphql`: one query per repo for open PRs, plus `addPullRequestReview`, `addPullRequestReviewThread`, `deletePullRequestReviewComment` and `submitPullRequestReview` for drafts and reviews. Diffs come from `gh pr diff`, and approving from the list uses `gh pr review --approve`.
+- Shared state: `github-prs.full` (the PR the modal shows), `github-prs.last`, `github-prs.shown` and `github-prs.modal`.
+- Commands: `github-prs.toggle` and `github-prs.refresh`, read with `nextCommand()`. `keys.json` binds ⌘` to the first.
+- Uses the shipped `files` mod's `chevron-down.svg` and `chevron-right.svg`. `pr.svg` is the panel icon.
+
+## Watch out
+
+- Rows in a virtual list can't register `on_click` or hold a text selection. Clicks go through the list's `on_item_click`. Selection is drawn by the mod: lines wrap at a column count from the measured width of 100 characters of the code font, and the pointer is mapped to a row and character through the list's `VirtualListScrollHandle`. Event and size positions are window px, so divide them by `settings().zoom`.
+- `<mod>.<command>` reaches shown copies only. That's why the modal never closes and only hides: its copy keeps hearing ⌘`. Until the modal exists, the panel has to be in the layout to open it.
+- Closing an overlay loses its copy's state. Hiding by rendering nothing keeps it.
+- Herdr's `exec` doesn't load your shell's rc file, so `jira` runs through `$SHELL -ic` with each argument single-quoted. That works in bash, zsh and fish.
+- GitHub times out (502) when one GraphQL query covers several repos, so it's one query per repo. A repo that fails keeps its last list.
+- Lists show the first 100 open PRs per repo, and a diff shows up to 5,000 lines per file.
+
+## Done when
+
+- With a config naming two public repos and no `jira`, the panel lists their open PRs under Mine and one group per repo, with no Reviewing group.
+- Adding a `jira` section with your project key and review JQL makes Reviewing (Jira) list your review tickets' PRs, and "KEY → In Review" moves a ticket.
+- Diff shows a PR with split and unified views, and ↑/↓ moves between files.
+- Expand opens the modal. ⌘` hides it with the window usable underneath, and ⌘` again brings it back on the same file and scroll.
+- Dragging over code shades it `#67a5e8`, and ⌘C puts exactly that text on the clipboard.
+- Clicking a line number, typing and pressing ⌘↩ adds a draft that shows as pending on GitHub, and × deletes it.
+- Focusing a terminal in a checked-out PR branch shows "This worktree · branch" at the top.
+- `herdr-app check ~/.config/herdr-app/mods/github-prs` passes.
