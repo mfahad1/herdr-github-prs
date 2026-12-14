@@ -3,8 +3,8 @@
 // Search matches title, author, number, branch or ticket key. Diff shows the PR in this panel (diff.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { exec, theme, notify, props, shared, setShared, settings, panes, focused, appHome, home, readTextFile, writeTextFile, nextCommand } from "herdr";
-import PrDiff, { openUrl, toggleFull } from "./diff.js";
+import { exec, theme, notify, props, shared, setShared, settings, panes, spaces, focused, appHome, home, readTextFile, writeTextFile, nextCommand } from "herdr";
+import PrDiff, { openUrl, toggleFull, where } from "./diff.js";
 
 const REFRESH_MS = 120000;
 const CONFIG = `${appHome()}/github-prs.json`;
@@ -31,7 +31,8 @@ function readConfig(text) {
     re: new RegExp(`\\b(?:${j.projects.map((p) => String(p).replace(/[^\w]/g, "")).join("|")})-\\d+\\b`, "gi"),
     reviewing: String(j.reviewing), inReview: String(j.inReview ?? "In Review"),
   } : null;
-  return { repos, jira };
+  const machine = typeof c.machine === "string" && c.machine.trim() ? c.machine.trim() : null;
+  return { repos, jira, machine };
 }
 
 // What people type on first run: owner/name or GitHub links (https, ssh), separated by spaces or commas.
@@ -42,7 +43,7 @@ const parseRepos = (text) => [...new Set(text.split(/[\s,]+/)
 // jira-cli through an interactive run of the user's shell: its token usually lives in the rc file, which exec doesn't load.
 // One command line, each argument single-quoted ('\'' for a quote inside), which bash, zsh and fish all read the same.
 const quote = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
-const jira = (args) => exec("sh", ["-c", 'exec "${SHELL:-/bin/sh}" -ic "$1"', "sh", `jira ${args.map(quote).join(" ")}`], { timeout: 60000 });
+const jira = (args) => exec("sh", ["-c", 'exec "${SHELL:-/bin/sh}" -ic "$1"', "sh", `jira ${args.map(quote).join(" ")}`], { timeout: 60000, on: where() });
 
 const FIELDS = `number title url isDraft updatedAt headRefName additions deletions author { login }
   latestOpinionatedReviews(first: 20) { nodes { state } }
@@ -134,11 +135,12 @@ export default class GithubPrs extends View {
         this.cfgError = null;
       } catch (e) { this.cfgError = `${CONFIG}: ${e.message ?? e}`; } // keeps the last good config
       const cfg = this.cfg;
+      setShared("github-prs.machine", cfg?.machine ?? null);
       if (!cfg) { this.prs = []; this.byRepo = {}; this.loaded = false; this.loading = false; cx.notify(); return; }
       const [reviewing, ...repos] = await Promise.allSettled([
         cfg.jira ? jira(["issue", "list", "-q", cfg.jira.reviewing, "--plain", "--columns", "key", "--no-headers"]) : null,
         ...cfg.repos.map(async (repo) => {
-          const r = await exec("gh", ["api", "graphql", "-f", `query=${query(repo)}`], { timeout: 60000 });
+          const r = await exec("gh", ["api", "graphql", "-f", `query=${query(repo)}`], { timeout: 60000, on: where() });
           if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
           return JSON.parse(r.stdout).data;
         }),
@@ -210,7 +212,7 @@ export default class GithubPrs extends View {
   approve(pr, cx) {
     this.confirming = null; this.busy = pr.key; this.busyLabel = "Approving…"; cx.notify();
     cx.spawn(async (cx) => {
-      const r = await exec("gh", ["pr", "review", String(pr.number), "-R", pr.repo, "--approve"], { timeout: 60000 });
+      const r = await exec("gh", ["pr", "review", String(pr.number), "-R", pr.repo, "--approve"], { timeout: 60000, on: where() });
       this.busy = null;
       if (r.code === 0) { notify({ title: "Approved", body: pr.key, level: "success" }); this.refresh(cx); }
       else notify({ title: "Approve failed", body: (r.stderr || r.stdout).trim(), level: "error" });
@@ -281,17 +283,19 @@ export default class GithubPrs extends View {
     const f = focused();
     const pane = panes().find((p) => p.pane === f?.pane) ?? panes().find((p) => p.focused && p.terminal);
     const cwd = pane?.cwd ?? null, branch = pane?.branch ?? null;
-    const key = `${cwd}|${branch}`;
+    // A terminal in a space on another machine: its git runs there.
+    const machine = spaces().find((s) => s.tabs.some((t) => t.id === pane?.tab))?.machine ?? null;
+    const key = `${machine}|${cwd}|${branch}`, at = `${machine}|${cwd}`;
     if (key === this.hereKey) return;
     this.hereKey = key;
     if (!cwd || !branch) { this.here = null; cx.notify(); return; }
     cx.spawn(async (cx) => {
-      if (!(cwd in this.repoOf)) {
-        const r = await exec("git", ["-C", cwd, "remote", "get-url", "origin"], { timeout: 10000 }).catch(() => null);
-        this.repoOf[cwd] = r?.code === 0 ? /([^/:]+?)(?:\.git)?$/.exec(r.stdout.trim())?.[1] ?? null : null;
+      if (!(at in this.repoOf)) {
+        const r = await exec("git", ["-C", cwd, "remote", "get-url", "origin"], { timeout: 10000, on: machine }).catch(() => null);
+        this.repoOf[at] = r?.code === 0 ? /([^/:]+?)(?:\.git)?$/.exec(r.stdout.trim())?.[1] ?? null : null;
       }
       if (this.hereKey !== key) return;
-      this.here = this.repoOf[cwd] ? { repo: this.repoOf[cwd], branch } : null;
+      this.here = this.repoOf[at] ? { repo: this.repoOf[at], branch } : null;
       cx.notify();
     });
   }

@@ -28,6 +28,7 @@ Type `owner/name` or paste GitHub links, separated by spaces, and click Show PRs
 ### Optional extras
 
 - **A key to show and hide the diff.** Add `` "cmd-`": "github-prs.toggle" `` to the `global` section of `~/.config/herdr-app/keys.json`. Without it, use "GitHub: show or hide the PR diff" in the command palette.
+- **Use another computer's logins.** If Herdr on this computer is connected to another machine where `gh` (and `jira`) are already signed in, add `"machine": "<that machine's name in Herdr's sidebar>"` to `~/.config/herdr-app/github-prs.json`. The mod then runs its GitHub and Jira calls there, and nothing needs installing or signing in on this computer.
 - **Jira.** Add a `jira` section to `~/.config/herdr-app/github-prs.json` to group the PRs whose tickets you review and move tickets to In Review. It needs [jira-cli](https://github.com/ankitpokhrel/jira-cli). The panel's first-run screen shows the format, and [RECIPE.md](RECIPE.md) has the details.
 
 ### Updating

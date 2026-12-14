@@ -8,10 +8,13 @@ import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, Tex
 import { exec, theme, settings, openOverlay, shared, setShared, notify, window as appWindow } from "herdr";
 
 // gh api graphql; strings go as -f (kept as text), numbers as -F.
+// The machine gh and jira run on: the config's optional "machine" (a machine Herdr is connected to), else this computer.
+export const where = () => shared("github-prs.machine") ?? null;
+
 async function gql(query, vars = {}) {
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(vars)) args.push(typeof v === "number" ? "-F" : "-f", `${k}=${v}`);
-  const res = await exec("gh", args, { timeout: 60000 });
+  const res = await exec("gh", args, { timeout: 60000, on: where() });
   if (res.code !== 0) throw new Error((res.stderr || res.stdout).trim());
   const out = JSON.parse(res.stdout);
   if (out.errors?.length) throw new Error(out.errors.map((e) => e.message).join("; "));
@@ -200,7 +203,7 @@ export default class PrDiff extends View {
     cx.spawn(async (cx) => {
       try {
         const [r] = await Promise.all([
-          exec("gh", ["pr", "diff", String(number), "-R", repo, "--color=never"], { timeout: 120000 }),
+          exec("gh", ["pr", "diff", String(number), "-R", repo, "--color=never"], { timeout: 120000, on: where() }),
           this.loadPending().catch(() => {}), // drafts are extra; the diff still shows without them
         ]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());

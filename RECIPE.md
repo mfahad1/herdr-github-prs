@@ -58,11 +58,12 @@ A right-hand panel that lists the open pull requests of the repos you name, grou
   }
   ```
 
-  `repos` is required. `jira` is optional: `projects` are the ticket prefixes found in branch names and titles, `reviewing` is the JQL for tickets you review, and `inReview` is the status the move button sets.
+  `repos` is required. `jira` is optional: `projects` are the ticket prefixes found in branch names and titles, `reviewing` is the JQL for tickets you review, and `inReview` is the status the move button sets. `machine` is optional too: the name of a machine Herdr is connected to (as its sidebar shows it). With it, every `gh` and `jira` call runs there through `exec`'s `on`, so a laptop can use another computer's logins. Without it they run on this computer.
 - Programs: `gh` (signed in), `git`, and optionally [jira-cli](https://github.com/ankitpokhrel/jira-cli) as `jira`. Open uses `open`, `xdg-open` or `rundll32` by platform.
 - GitHub data comes from `gh api graphql`: one query per repo for open PRs, plus `addPullRequestReview`, `addPullRequestReviewThread`, `deletePullRequestReviewComment` and `submitPullRequestReview` for drafts and reviews. Diffs come from `gh pr diff`, and approving from the list uses `gh pr review --approve`.
-- Shared state: `github-prs.full` (the PR the modal shows), `github-prs.last`, `github-prs.shown` and `github-prs.modal`.
+- Shared state: `github-prs.full` (the PR the modal shows), `github-prs.last`, `github-prs.shown`, `github-prs.modal` and `github-prs.machine` (the config's `machine`, set on each refresh, so the modal's `gh` calls run in the same place).
 - Commands: `github-prs.toggle` and `github-prs.refresh`, read with `nextCommand()`. `keys.json` binds ⌘` to the first.
+- The "This worktree" check runs `git remote get-url origin` on the machine of the focused terminal's space (`spaces()[i].machine`), so it also works for terminals on another machine. Open links always run on this computer.
 - Uses the shipped `files` mod's `chevron-down.svg` and `chevron-right.svg`. `pr.svg` is the panel icon.
 
 ## Watch out
