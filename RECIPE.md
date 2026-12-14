@@ -72,7 +72,7 @@ A right-hand panel that lists the open pull requests of the repos you name, grou
 - Closing an overlay loses its copy's state. Hiding by rendering nothing keeps it.
 - Herdr's `exec` doesn't load your shell's rc file, so `jira` runs through `$SHELL -ic` with each argument single-quoted. That works in bash, zsh and fish.
 - GitHub times out (502) when one GraphQL query covers several repos, so it's one query per repo. A repo that fails keeps its last list.
-- Lists show the first 100 open PRs per repo, and a diff shows up to 5,000 lines per file.
+- Lists show the 50 most recently updated open PRs per repo, and a diff shows up to 5,000 lines per file. Asking for 100 with review and CI fields makes GitHub return a 502 on busy repos such as facebook/react.
 
 ## Done when
 

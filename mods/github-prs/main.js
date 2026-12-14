@@ -43,7 +43,7 @@ const FIELDS = `number title url isDraft updatedAt headRefName additions deletio
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
 // One query per repo: all seven in one query nears GitHub's ~10s limit and comes back 502.
 const query = (full) => `query { viewer { login } repository(owner: "${full.split("/")[0]}", name: "${full.split("/")[1]}") {
-  pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${FIELDS} } } } }`;
+  pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${FIELDS} } } } }`;
 
 function age(iso) {
   const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
