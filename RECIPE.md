@@ -16,7 +16,7 @@ A right-hand panel that lists the open pull requests of the repos you name, grou
   3. **Mine**: PRs you authored.
   4. One group per configured repo, labeled with the repo name.
 - PR rows with 8px corners. The title is 12.5px and truncated. Under it, an 11px line: a 7px CI dot (`ansi2` passing, `ansi1` failed or errored, `blocked` pending, `dim` none), `repo#123`, the author, a "draft" badge, `✓N` approvals, a red "changes" when changes were requested, then `+adds` in `ansi2`, `−dels` in `ansi1` and the age (`12m`, `3h`, `2d`).
-- With no config file, the panel shows the path to create and an example config instead.
+- With no config file, the panel asks "Which repos should this panel show?" above a 30px text field and a solid "Show PRs" button. It takes `owner/name` or GitHub links (https, ssh, even a PR link), separated by spaces or commas. Enter or the button writes `{"repos": [...]}` to the config file with `writeTextFile` (expected `null`, so it only ever creates the file) and loads the list. Below it: a dim note that the GitHub CLI must be signed in, the config path shown with `~`, and the full example config including the optional `jira` part. A bad entry shows a red line.
 
 **The diff** (in the panel, or the modal):
 
@@ -76,6 +76,7 @@ A right-hand panel that lists the open pull requests of the repos you name, grou
 
 ## Done when
 
+- With no config file, typing `https://github.com/facebook/react, reactjs/react.dev.git` in the setup field and pressing Show PRs writes `{"repos": ["facebook/react", "reactjs/react.dev"]}` and lists their PRs.
 - With a config naming two public repos and no `jira`, the panel lists their open PRs under Mine and one group per repo, with no Reviewing group.
 - Adding a `jira` section with your project key and review JQL makes Reviewing (Jira) list your review tickets' PRs, and "KEY → In Review" moves a ticket.
 - Diff shows a PR with split and unified views, and ↑/↓ moves between files.

@@ -2,6 +2,45 @@
 
 A [Herdr](https://herdr.dev) mod that lists open pull requests for the repos you choose. Click one to read its diff. Expand the diff to fill the window, select and copy code, and leave draft review comments.
 
+## Install
+
+You need the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`.
+
+Ask your Herdr agent:
+
+> Add the mod at github.com/mfahad1/herdr-github-prs
+
+It reads [RECIPE.md](RECIPE.md) and the files, copies the mod into `~/.config/herdr-app/mods/`, adds the ⌘\` shortcut and checks that it loads.
+
+Or paste this in a terminal:
+
+```sh
+git clone https://github.com/mfahad1/herdr-github-prs ~/herdr-github-prs
+cp -R ~/herdr-github-prs/mods/github-prs ~/.config/herdr-app/mods/
+```
+
+The GitHub panel appears on the right. It asks which repos to show:
+
+![First run: type the repos to show](screenshots/setup.png)
+
+Type `owner/name` or paste GitHub links, separated by spaces, and click Show PRs. That's it.
+
+### Optional extras
+
+- **A key to show and hide the diff.** Add `` "cmd-`": "github-prs.toggle" `` to the `global` section of `~/.config/herdr-app/keys.json`. Without it, use "GitHub: show or hide the PR diff" in the command palette.
+- **Jira.** Add a `jira` section to `~/.config/herdr-app/github-prs.json` to group the PRs whose tickets you review and move tickets to In Review. It needs [jira-cli](https://github.com/ankitpokhrel/jira-cli). The panel's first-run screen shows the format, and [RECIPE.md](RECIPE.md) has the details.
+
+### Updating
+
+```sh
+cd ~/herdr-github-prs && git pull
+cp -R mods/github-prs ~/.config/herdr-app/mods/
+```
+
+Your repo list lives in `~/.config/herdr-app/github-prs.json`, outside the mod folder, so updating keeps it.
+
+## What it looks like
+
 The screenshots use public PRs from [facebook/react](https://github.com/facebook/react).
 
 ![The PR list in the right panel](screenshots/panel.png)
@@ -21,18 +60,6 @@ Drag across the code to select it, then press ⌘C or click Copy:
 Click a line number to start a draft comment. Drafts stay on GitHub as a pending review until you post it with Comment, Request changes or Approve:
 
 ![A draft review comment](screenshots/comment.png)
-
-## Install
-
-1. Copy `mods/github-prs` into `~/.config/herdr-app/mods/`.
-2. Add the ⌘` binding from `keys.json` to your own `~/.config/herdr-app/keys.json`.
-3. Create `~/.config/herdr-app/github-prs.json` with your repos:
-
-   ```json
-   { "repos": ["facebook/react", "reactjs/react.dev"] }
-   ```
-
-You need the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). The optional Jira section and the full build notes are in [RECIPE.md](RECIPE.md).
 
 ## License
 

@@ -3,11 +3,12 @@
 // Search matches title, author, number, branch or ticket key. Diff shows the PR in this panel (diff.js).
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { exec, theme, notify, props, shared, setShared, settings, panes, focused, appHome, readTextFile, nextCommand } from "herdr";
+import { exec, theme, notify, props, shared, setShared, settings, panes, focused, appHome, home, readTextFile, writeTextFile, nextCommand } from "herdr";
 import PrDiff, { openUrl, toggleFull } from "./diff.js";
 
 const REFRESH_MS = 120000;
 const CONFIG = `${appHome()}/github-prs.json`;
+const CONFIG_SHOWN = CONFIG.startsWith(home()) ? `~${CONFIG.slice(home().length)}` : CONFIG;
 // What the panel shows with no config file yet, and the shape the file takes.
 const EXAMPLE = `{
   "repos": ["owner/repo", "owner/other-repo"],
@@ -32,6 +33,11 @@ function readConfig(text) {
   } : null;
   return { repos, jira };
 }
+
+// What people type on first run: owner/name or GitHub links (https, ssh), separated by spaces or commas.
+const parseRepos = (text) => [...new Set(text.split(/[\s,]+/)
+  .map((s) => s.replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\/|^git@github\.com:/, "").replace(/\.git$/, "").split("/").slice(0, 2).join("/"))
+  .filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)))];
 
 // jira-cli through an interactive run of the user's shell: its token usually lives in the rc file, which exec doesn't load.
 // One command line, each argument single-quoted ('\'' for a quote inside), which bash, zsh and fish all read the same.
@@ -95,6 +101,9 @@ export default class GithubPrs extends View {
     this.input.on("change", (_e, cx) => { this.query = this.input.value().trim().toLowerCase(); cx.notify(); });
     this.input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
+    this.setupInput = InputState.new({ placeholder: "owner/repo, or a GitHub link" });
+    this.setupInput.on("submit", (_e, cx) => this.saveRepos(cx));
+    this.setupError = null;
     this.refresh(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.refresh(cx));
     // Until there's a config, look for it often, so a new file shows up without a click.
@@ -103,6 +112,16 @@ export default class GithubPrs extends View {
     this.here = null; this.hereKey = null; this.repoOf = {};
     this.syncHere(cx);
     cx.timer.every(1000, (cx) => this.syncHere(cx));
+  }
+
+  // First run: writes the config from the setup box. Only offered while the file doesn't exist (null = create).
+  saveRepos(cx) {
+    const repos = parseRepos(this.setupInput.value());
+    if (!repos.length) { this.setupError = "Type at least one repo as owner/name or a GitHub link."; cx.notify(); return; }
+    cx.spawn(async (cx) => {
+      try { await writeTextFile(CONFIG, JSON.stringify({ repos }, null, 2) + "\n", null); this.setupError = null; this.refresh(cx); }
+      catch (e) { this.setupError = `Couldn't write ${CONFIG}: ${e.message ?? e}`; cx.notify(); }
+    });
   }
 
   refresh(cx) {
@@ -115,7 +134,7 @@ export default class GithubPrs extends View {
         this.cfgError = null;
       } catch (e) { this.cfgError = `${CONFIG}: ${e.message ?? e}`; } // keeps the last good config
       const cfg = this.cfg;
-      if (!cfg) { this.loading = false; cx.notify(); return; }
+      if (!cfg) { this.prs = []; this.byRepo = {}; this.loaded = false; this.loading = false; cx.notify(); return; }
       const [reviewing, ...repos] = await Promise.allSettled([
         cfg.jira ? jira(["issue", "list", "-q", cfg.jira.reviewing, "--plain", "--columns", "key", "--no-headers"]) : null,
         ...cfg.repos.map(async (repo) => {
@@ -315,8 +334,16 @@ export default class GithubPrs extends View {
 
     const problem = [this.cfgError, this.error].filter(Boolean).join("\n");
     const errorNote = problem ? [div().flex_none().p(8).text_size(11.5).text_color(t.ansi1).child(problem)] : [];
-    const setup = [div().flex_none().p(10).gap(6).flex().flex_col().text_size(11.5).text_color(t.dim)
-      .child(`Add the repos to show in ${CONFIG}. The "jira" part is optional:`)
+    const setup = [div().flex_none().p(10).gap(8).flex().flex_col().text_size(11.5).text_color(t.dim)
+      .child(div().text_size(12.5).text_color(t.foreground).child("Which repos should this panel show?"))
+      .child(h_flex().gap(6).items_center()
+        .child(div().id("gh-setup").flex_1().h(30).px(10).flex().items_center().rounded(8).border_1().border_color(t.border)
+          .cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .child(Input.new(this.setupInput).h_full().text_size(12).text_color(t.foreground)))
+        .child(this.action("gh-setup-save", "Show PRs", t, (cx) => this.saveRepos(cx), { solid: true })))
+      .when(!!this.setupError, (e) => e.child(div().text_color(t.ansi1).child(this.setupError ?? "")))
+      .child("Several at once: separate them with spaces or commas. Needs the GitHub CLI signed in (gh auth login).")
+      .child(`The list is saved to ${CONFIG_SHOWN}. Edit it there later to add repos, or the optional "jira" part:`)
       .child(div().p(8).rounded(6).bg(t.raised).font_family(settings().font_family ?? "JetBrains Mono").text_color(t.muted).child(EXAMPLE))];
     const items = !this.cfg && !this.loading ? [...errorNote, ...(this.cfgError ? [] : setup)] : !this.loaded ? [...errorNote, ...(this.error ? [] : [div().p(8).text_color(t.dim).child("Loading pull requests…")])]
       : [
