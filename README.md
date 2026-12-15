@@ -54,6 +54,8 @@ Split view of [facebook/react#38738](https://github.com/facebook/react/pull/3873
 
 Drag the line between the two halves to give either side more room. Double-click it to go back to half and half.
 
+The switch above the file list picks the order. By path is git's order. By dependency puts each file after the changed files it imports, so services and queries come before the components that use them, and a test comes right after the file it tests. It reads JavaScript and TypeScript imports, relative paths and aliases like `@/`, from each file at the PR's head.
+
 Unified view:
 
 ![Unified diff](screenshots/unified.png)

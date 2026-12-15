@@ -136,6 +136,40 @@ function parse(text) {
   return files;
 }
 
+// Build order: a file comes after the changed files it imports, so services and queries lead and the
+// components that use them follow, as you'd write it. Imports are read from each file's text at the PR's head.
+const IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']/g;
+const NEW_IMPORT = /\bfrom\s*["']|^\s*import\b|\brequire\s*\(/;
+const TEST = /(?:^|\/)(?:__tests__|tests?)\/|[.-](?:test|spec)\.[^/]+$/;
+const stem = (p) => p.replace(/\.(?:[cm]?[jt]sx?|json|s?css|vue|svelte)$/, "").replace(/\/index$/, "");
+function norm(path) {
+  const out = [];
+  for (const s of path.split("/")) { if (s === "..") out.pop(); else if (s && s !== ".") out.push(s); }
+  return out.join("/");
+}
+// `texts` maps path to file text. Ties go to a file that uses the one just placed (a spec right after its
+// subject), then to non-test files, then to fewer added import lines, then to path order. An import cycle takes the least-blocked file.
+export function buildOrder(files, texts) {
+  const stems = files.map((f) => stem(f.path));
+  const deps = files.map((f, i) => {
+    const dir = f.path.split("/").slice(0, -1).join("/"), set = new Set();
+    for (const [, spec] of (texts[f.path] ?? "").matchAll(IMPORT_RE)) {
+      const rel = spec.startsWith("."), want = stem(rel ? norm(`${dir}/${spec}`) : spec.replace(/^[@~#]\//, ""));
+      stems.forEach((s, j) => { if (j !== i && (s === want || (!rel && s.endsWith("/" + want)))) set.add(j); });
+    }
+    return set;
+  });
+  const fresh = files.map((f) => f.rows.filter((r) => r.kind === "+" && NEW_IMPORT.test(r.text)).length);
+  const left = new Set(files.keys()), out = [];
+  while (left.size) {
+    const last = out.at(-1), blocked = (i) => [...deps[i]].filter((j) => left.has(j)).length;
+    const key = (i) => [blocked(i), last != null && deps[i].has(last) ? 0 : 1, TEST.test(files[i].path) ? 1 : 0, fresh[i], i];
+    const best = [...left].map((i) => key(i)).sort((x, y) => { for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k] - y[k]; return 0; })[0].at(-1);
+    left.delete(best); out.push(best);
+  }
+  return out.map((i) => files[i]);
+}
+
 // Side-by-side rows: each run of deletions sits next to the additions that follow it, line by line.
 function toSplit(rows) {
   const out = [];
@@ -160,6 +194,8 @@ export default class PrDiff extends View {
   init(p, cx) {
     this.p = p ?? {};
     try { this.showFiles = localStorage.getItem("files") !== "hidden"; } catch { this.showFiles = true; }
+    try { this.order = localStorage.getItem("order") === "deps" ? "deps" : "path"; } catch { this.order = "path"; }
+    this.raw = []; this.texts = null; this.sorting = false;
     this.files = []; this.pick = 0; this.error = null; this.loading = false;
     try { this.splitView = localStorage.getItem("view") !== "unified"; } catch { this.splitView = true; }
     // Text selection is drawn here, not by GPUI: rows in a virtual list can't hold one. Lines wrap at a
@@ -271,13 +307,39 @@ export default class PrDiff extends View {
           this.loadPending().catch(() => {}), // drafts are extra; the diff still shows without them
         ]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-        const path = this.files[this.pick]?.path;
-        this.files = parse(r.stdout);
-        this.pick = Math.max(0, this.files.findIndex((f) => f.path === path));
-        this.error = this.files.length ? null : "This pull request has no changes";
+        this.raw = parse(r.stdout); this.texts = null;
+        await this.sortFiles(cx);
+        this.error = this.raw.length ? null : "This pull request has no changes";
       } catch (e) { this.error = String(e.message ?? e); }
       finally { this.loading = false; this.sel = null; cx.notify(); }
     });
+  }
+
+  // Puts the files in the chosen order and keeps the picked one. Dependency order reads the files' text once per load.
+  async sortFiles(cx) {
+    if (this.order === "deps" && !this.texts && this.pr?.head) {
+      this.sorting = true; cx.notify();
+      this.texts = await this.loadTexts().catch(() => ({})); // unreadable text just means fewer known imports
+      this.sorting = false;
+    }
+    const path = this.files[this.pick]?.path;
+    this.files = this.order === "deps" && this.texts ? buildOrder(this.raw, this.texts) : this.raw;
+    this.pick = Math.max(0, this.files.findIndex((f) => f.path === path));
+    this.sel = null; cx.notify();
+  }
+
+  // Each changed file's text at the PR's head, 50 files per GraphQL query.
+  async loadTexts() {
+    const [o, r] = this.p.repo.split("/"), texts = {};
+    const files = this.raw.filter((f) => f.status !== "D" && !f.binary);
+    for (let i = 0; i < files.length; i += 50) {
+      const part = files.slice(i, i + 50), vars = { o, r };
+      part.forEach((f, k) => { vars[`e${k}`] = `${this.pr.head}:${f.path}`; });
+      const d = await gql(`query($o:String!,$r:String!${part.map((_, k) => `,$e${k}:String!`).join("")}){ repository(owner:$o,name:$r){ ${
+        part.map((_, k) => `f${k}:object(expression:$e${k}){ ... on Blob{ text } }`).join(" ")} } }`, vars);
+      part.forEach((f, k) => { texts[f.path] = d.repository[`f${k}`]?.text ?? ""; });
+    }
+    return texts;
   }
 
   // The picked file's rows wrapped at `cols` columns: lines per row and each row's top, cached per width.
@@ -634,7 +696,20 @@ export default class PrDiff extends View {
         ? this.button("pr-hide", "Hide  ⌘`", t, () => showFull(false))
         : this.button("pr-expand", "Expand  ⌘`", t, () => openFull({ repo: p.repo, number: p.number, title: p.title, url: p.url })));
 
-    const fileList = div().w(210).h_full().flex_none().relative().border_r(1).border_color(t.border)
+    const orderBtn = (order, label) => div().id(`pr-order-${order}`).flex_1().h(22).flex().items_center().justify_center()
+      .rounded(5).text_size(11).cursor_pointer().bg(this.order === order ? t.selected : t.raised)
+      .text_color(this.order === order ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        if (this.order === order) return;
+        this.order = order;
+        try { localStorage.setItem("order", order); } catch {}
+        cx.spawn(async (cx) => this.sortFiles(cx));
+      })
+      .child(label);
+    const fileList = v_flex().w(210).h_full().flex_none().border_r(1).border_color(t.border)
+      .child(h_flex().flex_none().m(6).mb(0).p(2).gap(2).rounded(7).bg(t.raised).border_1().border_color(t.border)
+        .child(orderBtn("path", "By path")).child(orderBtn("deps", this.sorting ? "Sorting…" : "By dependency")))
+      .child(div().flex_1().min_h(0).relative()
       .child(v_flex().id("pr-files").absolute().inset_0().overflow_y_scroll().p(6).children(this.files.map((f, i) => {
         const parts = f.path.split("/"), name = parts.pop();
         const color = f.status === "A" ? t.ansi2 : f.status === "D" ? t.ansi1 : f.status === "R" ? t.accent : t.blocked;
@@ -648,7 +723,7 @@ export default class PrDiff extends View {
             .when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`))))
           .when(parts.length > 0, (e) => e.child(div().pl(19).text_size(10.5).text_color(t.dim).truncate().child(parts.join("/"))));
       })))
-      .child(Scrollbar.vertical("pr-files").absolute().inset_0());
+      .child(Scrollbar.vertical("pr-files").absolute().inset_0()));
 
     const split = this.splitView, rows = (split ? file?.split : file?.rows) ?? [];
     const list_id = `pr-diff-${split ? "s" : "u"}-${this.pick}`, zoom = settings().zoom ?? 1;
