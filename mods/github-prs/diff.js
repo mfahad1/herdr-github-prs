@@ -25,7 +25,7 @@ async function gql(query, vars = {}) {
 const THREADS_Q = `query($o:String!,$r:String!,$n:Int!){ viewer{login} repository(owner:$o,name:$r){ pullRequest(number:$n){
   id headRefOid author{login} reviews(states:PENDING,first:1){ nodes{ id } }
   reviewThreads(first:100){ nodes{ id isResolved path line diffSide
-    comments(first:50){ nodes{ id body createdAt state author{login} } } } } } } }`;
+    comments(first:50){ nodes{ id databaseId body createdAt state author{login} } } } } } } }`;
 const EVENTS = { COMMENT: "Comment", APPROVE: "Approve", REQUEST_CHANGES: "Request changes" };
 
 // The modal shows shared "github-prs.full"; a different PR there starts it fresh, the same one keeps its state.
@@ -97,7 +97,9 @@ const ago = (iso) => {
 const PAD = 8, BOX_GAP = 4, NOTE_H = 84, BTN_H = 26;
 const COMPOSE_H = PAD + ROW + 6 + NOTE_H + 6 + BTN_H + PAD;
 // The comment box's buttons, right to left: [id, label, width].
-const COMPOSE_BTNS = [["add", "Add draft", 92], ["cancel", "Cancel", 72], ["side", null, 84]];
+// "Add draft" is the default (⌘↩ too). "Comment now" posts at once, and only shows with no review in progress:
+// GitHub refuses a single comment or reply while you have a pending review, and its own page hides them then too.
+const COMPOSE_BTNS = [["add", "Add draft", 92], ["now", "Comment now", 106], ["cancel", "Cancel", 72], ["side", null, 84]];
 
 // Splits `gh pr diff` output into files, each with numbered rows.
 function parse(text) {
@@ -168,7 +170,7 @@ export default class PrDiff extends View {
     this.pr = null; this.pending = null; this.threads = []; this.opened = new Set(); this.ver = 0; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
     this.note = TextareaState.new({ placeholder: "Leave a comment (⌘↩ adds the draft, Esc cancels)", rows: 4 });
     this.note.on("submit", (e, cx) => { if (e.secondary) this.addDraft(cx); });
-    this.summary = TextareaState.new({ placeholder: "Review summary (needed for Comment and Request changes)", rows: 3 });
+    this.summary = TextareaState.new({ placeholder: "Review summary (optional when you have draft comments)", rows: 3 });
     this.load(cx);
   }
 
@@ -214,6 +216,23 @@ export default class PrDiff extends View {
         { id, path: at.path, line: at.line, side: at.side, body });
       this.note.set_value(""); this.setTarget(null);
       return at.reply ? "Draft reply added" : "Draft comment added";
+    });
+  }
+
+  // Posts the comment box's text at once, as GitHub's "Add single comment" does. REST, because GraphQL puts a new
+  // comment into your pending review. GitHub refuses it while you have a pending review, so the button hides then.
+  commentNow(cx) {
+    const body = this.note.value().trim(), at = this.target;
+    if (!body || !at || !this.pr) return;
+    const base = `repos/${this.p.repo}/pulls/${this.p.number}/comments`;
+    this.post("Comment", cx, async () => {
+      const first = at.reply && this.threads.find((th) => th.id === at.reply)?.comments[0];
+      const args = first ? ["api", "-X", "POST", `${base}/${first.databaseId}/replies`, "-f", `body=${body}`]
+        : ["api", "-X", "POST", base, "-f", `body=${body}`, "-f", `commit_id=${this.pr.head}`, "-f", `path=${at.path}`, "-F", `line=${at.line}`, "-f", `side=${at.side}`];
+      const r = await exec("gh", args, { timeout: 60000, on: where() });
+      if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
+      this.note.set_value(""); this.setTarget(null);
+      return "Comment posted";
     });
   }
 
@@ -426,6 +445,11 @@ export default class PrDiff extends View {
     return [i === r.a.row ? r.a.off : 0, i === r.b.row ? r.b.off : Infinity];
   }
 
+  // The comment box's buttons for now, right to left.
+  composeBtns() {
+    return COMPOSE_BTNS.filter(([id]) => (id !== "side" || !!this.target?.other) && (id !== "now" || !this.pending));
+  }
+
   // A press in an inline box. Its parts can't have handlers (list rows can't), so the press is placed by position.
   boxClick(h, cx) {
     const it = h.item, [x0, w] = this.region(it.side), right = x0 + w - 19;
@@ -442,10 +466,10 @@ export default class PrDiff extends View {
     const top = BOX_GAP + 1 + PAD + ROW + 6 + NOTE_H + 6;
     if (h.y < top || h.y > top + BTN_H) return;
     let x = right;
-    for (const [id, , width] of COMPOSE_BTNS) {
-      if (id === "side" && !this.target?.other) break;
+    for (const [id, , width] of this.composeBtns()) {
       if (h.x >= x - width && h.x <= x) {
         if (id === "add") this.addDraft(cx);
+        else if (id === "now") this.commentNow(cx);
         else if (id === "cancel") this.setTarget(null);
         else { const { other, ...cur } = this.target; this.setTarget({ ...other, other: cur }); }
         cx.notify(); return;
@@ -482,12 +506,13 @@ export default class PrDiff extends View {
 
   composeBox(it, t) {
     const at = this.target, [outer, box] = this.boxFrame(it, t, t.accent);
-    const label = at.reply ? "Reply to this thread" : `Comment on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`;
-    const btns = COMPOSE_BTNS.filter(([id]) => id !== "side" || !!at.other).reverse().map(([id, text, width]) => {
+    const label = (at.reply ? "Reply to this thread" : `Comment on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`)
+      + (this.pending ? " · goes into your review in progress" : "");
+    const btns = this.composeBtns().reverse().map(([id, text, width]) => {
       const add = id === "add";
       return div().w(width).h(BTN_H).flex_none().flex().items_center().justify_center().rounded(6).border_1().cursor_pointer()
         .border_color(add ? t.accent : t.border).bg(add ? t.accent : t.background).text_color(add ? t.background : t.foreground)
-        .child(add && this.posting === "Draft comment" ? "Adding…" : text ?? (at.side === "LEFT" ? "New side" : "Old side"));
+        .child(add && this.posting === "Draft comment" ? "Adding…" : id === "now" && this.posting === "Comment" ? "Posting…" : text ?? (at.side === "LEFT" ? "New side" : "Old side"));
     });
     return outer.child(box
       .child(div().h(ROW).flex_none().text_color(t.dim).truncate().child(label))
@@ -498,9 +523,10 @@ export default class PrDiff extends View {
       .child(h_flex().h(BTN_H).flex_none().gap(6).justify_end().children(btns)));
   }
 
-  button(id, label, t, onClick) {
+  button(id, label, t, onClick, { solid = false } = {}) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(6).text_size(12).cursor_pointer()
-      .bg(t.raised).border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+      .bg(solid ? t.accent : t.raised).border_1().border_color(solid ? t.accent : t.border).text_color(solid ? t.background : t.foreground)
+      .hover((s) => s.opacity(0.85))
       .on_click((_e, cx) => onClick(cx)).child(label);
   }
 
@@ -564,17 +590,19 @@ export default class PrDiff extends View {
 
   reviewPanel(t) {
     const drafts = this.pending?.comments ?? [];
-    const submit = (event) => this.button(`rv-${event}`, this.confirm === event ? `Post ${EVENTS[event]}?` : EVENTS[event], t, (cx) => this.submit(event, cx));
+    const submit = (event) => this.button(`rv-${event}`, this.confirm === event ? `Post ${EVENTS[event]}?` : EVENTS[event], t, (cx) => this.submit(event, cx),
+      { solid: event === "COMMENT" });
     return v_flex().flex_none().max_h(320).p(10).gap(6).border_t(1).border_color(t.border).bg(t.raised)
       .child(div().text_size(11.5).text_color(t.dim).child(drafts.length
-        ? `${drafts.length} draft comment${drafts.length > 1 ? "s" : ""} go out with the review`
+        ? `Finish your review: ${drafts.length === 1 ? "1 draft comment goes" : `${drafts.length} draft comments go`} out with it. Pick how to post it.`
         : "No draft comments. Click a line in the diff to add one."))
       .child(v_flex().id("rv-drafts").max_h(110).overflow_y_scroll().gap(2).children(drafts.map((c) =>
         h_flex().gap(6).items_center().text_size(11.5)
           .child(div().flex_none().text_color(t.muted).child(`${c.path.split("/").pop()}:${c.line}`))
           .child(div().flex_1().min_w(0).truncate().child(c.body.replace(/\s+/g, " ")))
           .child(this.button(`rv-del-${c.id}`, "×", t, (cx) => this.deleteDraft(c, cx))))))
-      .child(Textarea.new(this.summary).w_full().h(64).text_size(12.5))
+      .child(div().h(64).flex_none().rounded(6).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+        .child(Textarea.new(this.summary).size_full().text_size(12.5)))
       .child(h_flex().gap(6).justify_end()
         .when(!!this.posting, (e) => e.child(div().text_size(11.5).text_color(t.dim).child(`${this.posting}…`)))
         .child(submit("COMMENT"))
@@ -588,7 +616,7 @@ export default class PrDiff extends View {
   }
 
   render(cx) {
-    const t = theme(), p = this.p, file = this.files[this.pick];
+    const t = theme(), p = this.p, file = this.files[this.pick], drafts = this.pending?.comments.length ?? 0;
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const step = (d) => (cx) => { if (!this.files.length) return; this.pick = (this.pick + d + this.files.length) % this.files.length; this.sel = null; cx.notify(); };
 
@@ -598,8 +626,8 @@ export default class PrDiff extends View {
         .child(h_flex().gap(6).text_size(11).text_color(t.dim)
           .child(`${p.repo?.split("/").pop() ?? ""}#${p.number ?? ""} · ${this.files.length} files`)
           .child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`))))
-      .child(this.button("pr-review", `Review${this.pending ? ` (${this.pending.comments.length})` : ""}`, t,
-        (cx) => { this.reviewOpen = !this.reviewOpen; this.confirm = null; cx.notify(); }))
+      .child(this.button("pr-review", drafts ? `Finish review (${drafts})` : "Review", t,
+        (cx) => { this.reviewOpen = !this.reviewOpen; this.confirm = null; cx.notify(); }, { solid: drafts > 0 }))
       .child(this.button("pr-refresh", this.loading ? "Loading…" : "Refresh", t, (cx) => this.load(cx)))
       .child(this.button("pr-open", "GitHub", t, (cx) => cx.spawn(async () => { await openUrl(p.url); })))
       .child(p.full
