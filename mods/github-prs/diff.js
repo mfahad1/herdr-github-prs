@@ -24,6 +24,7 @@ async function gql(query, vars = {}) {
 
 const THREADS_Q = `query($o:String!,$r:String!,$n:Int!){ viewer{login} repository(owner:$o,name:$r){ pullRequest(number:$n){
   id headRefOid author{login} reviews(states:PENDING,first:1){ nodes{ id } }
+  files(first:100){ nodes{ path viewerViewedState } }
   reviewThreads(first:100){ nodes{ id isResolved path line diffSide
     comments(first:50){ nodes{ id databaseId body createdAt state author{login} } } } } } } }`;
 const EVENTS = { COMMENT: "Comment", APPROVE: "Approve", REQUEST_CHANGES: "Request changes" };
@@ -203,7 +204,7 @@ export default class PrDiff extends View {
     this.cw = 6.9; this.diffW = 0; this.sel = null; this.dragging = false; this.downInText = false; this.resizing = false;
     try { this.splitAt = clampSplit(Number(localStorage.getItem("split-at")) || 0.5); } catch { this.splitAt = 0.5; }
     this.scroll = VirtualListScrollHandle.new(); this.keys = cx.focus_handle();
-    this.pr = null; this.pending = null; this.threads = []; this.opened = new Set(); this.ver = 0; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
+    this.pr = null; this.pending = null; this.threads = []; this.viewed = new Set(); this.opened = new Set(); this.ver = 0; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
     this.note = TextareaState.new({ placeholder: "Leave a comment (⌘↩ adds the draft, Esc cancels)", rows: 4 });
     this.note.on("submit", (e, cx) => { if (e.secondary) this.addDraft(cx); });
     this.summary = TextareaState.new({ placeholder: "Review summary (optional when you have draft comments)", rows: 3 });
@@ -220,6 +221,9 @@ export default class PrDiff extends View {
       .map((th) => ({ id: th.id, path: th.path, line: th.line, side: th.diffSide, resolved: th.isResolved, comments: th.comments.nodes }));
     const drafts = this.threads.flatMap((th) => th.comments.filter((c) => c.state === "PENDING").map((c) => ({ ...c, path: th.path, line: th.line })));
     this.pending = review ? { id: review.id, comments: drafts } : null;
+    // GitHub's own "Viewed" ticks. A file that changed since you ticked it comes back unticked (DISMISSED).
+    // shortcut: only the first 100 files' ticks load, page through files if PRs that big need them.
+    this.viewed = new Set(pr.files.nodes.filter((f) => f.viewerViewedState === "VIEWED").map((f) => f.path));
     this.ver++;
   }
 
@@ -312,6 +316,23 @@ export default class PrDiff extends View {
         this.error = this.raw.length ? null : "This pull request has no changes";
       } catch (e) { this.error = String(e.message ?? e); }
       finally { this.loading = false; this.sel = null; cx.notify(); }
+    });
+  }
+
+  // Ticks or unticks a file as viewed on GitHub; the tick shows at once and comes back off if GitHub refuses.
+  toggleViewed(path, cx) {
+    if (!this.pr) return;
+    const on = !this.viewed.has(path);
+    on ? this.viewed.add(path) : this.viewed.delete(path);
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const m = on ? "markFileAsViewed" : "unmarkFileAsViewed";
+      try { await gql(`mutation($id:ID!,$p:String!){ ${m}(input:{pullRequestId:$id,path:$p}){ clientMutationId } }`, { id: this.pr.id, p: path }); }
+      catch (e) {
+        on ? this.viewed.delete(path) : this.viewed.add(path);
+        notify({ title: "Couldn't update Viewed", body: String(e.message ?? e), level: "error" });
+        cx.notify();
+      }
     });
   }
 
@@ -585,6 +606,16 @@ export default class PrDiff extends View {
       .child(h_flex().h(BTN_H).flex_none().gap(6).justify_end().children(btns)));
   }
 
+  // The Viewed tick box; its click doesn't pick the file.
+  tick(id, path, t) {
+    const on = this.viewed.has(path);
+    return div().id(id).size(14).flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
+      .border_1().border_color(on ? t.ansi2 : t.border).bg(on ? t.ansi2 : t.raised).text_color(t.background).text_size(10)
+      .hover((s) => s.border_color(t.ansi2))
+      .on_click((_e, cx) => { cx.stop_propagation(); this.toggleViewed(path, cx); })
+      .when(on, (e) => e.child("✓"));
+  }
+
   button(id, label, t, onClick, { solid = false } = {}) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(6).text_size(12).cursor_pointer()
       .bg(solid ? t.accent : t.raised).border_1().border_color(solid ? t.accent : t.border).text_color(solid ? t.background : t.foreground)
@@ -686,7 +717,7 @@ export default class PrDiff extends View {
       .child(v_flex().flex_1().min_w(0)
         .child(div().font_semibold().text_size(12.5).truncate().child(p.title ?? "Pull request"))
         .child(h_flex().gap(6).text_size(11).text_color(t.dim)
-          .child(`${p.repo?.split("/").pop() ?? ""}#${p.number ?? ""} · ${this.files.length} files`)
+          .child(`${p.repo?.split("/").pop() ?? ""}#${p.number ?? ""} · ${this.files.length} files · ${this.files.filter((f) => this.viewed.has(f.path)).length} viewed`)
           .child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`))))
       .child(this.button("pr-review", drafts ? `Finish review (${drafts})` : "Review", t,
         (cx) => { this.reviewOpen = !this.reviewOpen; this.confirm = null; cx.notify(); }, { solid: drafts > 0 }))
@@ -717,11 +748,12 @@ export default class PrDiff extends View {
           .when(i === this.pick, (e) => e.bg(t.selected)).hover((s) => s.bg(i === this.pick ? t.selected : t.hover))
           .on_click((_e, cx) => { this.pick = i; this.sel = null; cx.notify(); })
           .child(h_flex().gap(7).items_center()
+            .child(this.tick(`pr-viewed-${i}`, f.path, t))
             .child(div().w(12).flex_none().text_size(11).text_color(color).child(f.status))
-            .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(name))
+            .child(div().flex_1().min_w(0).truncate().text_size(12.5).when(this.viewed.has(f.path), (e) => e.text_color(t.dim)).child(name))
             .when(f.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
             .when(f.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`−${f.del}`))))
-          .when(parts.length > 0, (e) => e.child(div().pl(19).text_size(10.5).text_color(t.dim).truncate().child(parts.join("/"))));
+          .when(parts.length > 0, (e) => e.child(div().pl(40).text_size(10.5).text_color(t.dim).truncate().child(parts.join("/"))));
       })))
       .child(Scrollbar.vertical("pr-files").absolute().inset_0()));
 
@@ -775,6 +807,8 @@ export default class PrDiff extends View {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.pick + 1}/${this.files.length}`))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(file?.path ?? "")))
       .when(!!this.range(), (e) => e.child(this.button("pr-copy", "Copy  ⌘C", t, (cx) => this.copy(cx))))
+      .when(!!file && !!this.pr, (e) => e.child(this.button("pr-viewed", this.viewed.has(file.path) ? "✓ Viewed" : "Viewed", t,
+        (cx) => this.toggleViewed(file.path, cx))))
       .child(this.button("pr-view", split ? "Unified" : "Split", t, (cx) => this.setView(!split, cx)))
       .child(this.button("pr-prev", "↑", t, step(-1)))
       .child(this.button("pr-next", "↓", t, step(1)));

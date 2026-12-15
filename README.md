@@ -56,6 +56,8 @@ Drag the line between the two halves to give either side more room. Double-click
 
 The switch above the file list picks the order. By path is git's order. By dependency puts each file after the changed files it imports, so services and queries come before the components that use them, and a test comes right after the file it tests. It reads JavaScript and TypeScript imports, relative paths and aliases like `@/`, from each file at the PR's head.
 
+Tick the box beside a file, or click Viewed in the bar, to mark it reviewed. These are GitHub's own Viewed checkboxes, so they match the PR's Files tab, and the header counts them. A file that changes after you tick it comes back unticked, as on GitHub.
+
 Unified view:
 
 ![Unified diff](screenshots/unified.png)
