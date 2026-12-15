@@ -1,6 +1,8 @@
 # GitHub PRs for Herdr
 
-A [Herdr](https://herdr.dev) mod that lists open pull requests for the repos you choose. Click one to read its diff. Expand the diff to fill the window, select and copy code, and leave draft review comments.
+A [Herdr](https://herdr.dev) mod for reviewing pull requests without leaving Herdr. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and leave draft review comments that post as one review.
+
+![Split diff with a draft comment](screenshots/comment.png)
 
 ## Install
 
@@ -60,9 +62,7 @@ Drag across the code to select it, then press ⌘C or click Copy:
 
 ![Selected lines in the diff](screenshots/select.png)
 
-Click a line number to start a draft comment. Drafts stay on GitHub as a pending review until you post it with Comment, Request changes or Approve:
-
-![A draft review comment](screenshots/comment.png)
+Click a line number to start a draft comment. Drafts stay on GitHub as a pending review until you post it with Comment, Request changes or Approve. The screenshot at the top shows one.
 
 ## License
 

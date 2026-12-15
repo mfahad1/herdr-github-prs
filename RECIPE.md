@@ -1,6 +1,6 @@
 # GitHub PRs
 
-A right-hand panel that lists the open pull requests of the repos you name, grouped so the PR you're working on and the ones you review come first. Pick one and its diff opens in the panel. Expand it into a full-window modal that ⌘` hides and shows without losing your place. In the diff you can select and copy code, write draft review comments and post the review.
+A right-hand panel that lists the open pull requests of the repos you name, with the PR for your current branch and the ones waiting on your review first. Pick one and its diff opens in the panel. Expand it to fill the window, in unified or split view with a divider you can drag, and press Cmd+backtick to hide or bring it back without losing your place. Select and copy code, click line numbers to write draft review comments, and post them as one review. Optional Jira grouping, and it can run gh on another computer in your Herdr setup.
 
 ![GitHub PRs](preview.png)
 
