@@ -1,6 +1,6 @@
 # GitHub PRs
 
-A right-hand panel that lists the open pull requests of the repos you name, with the PR for your current branch and the ones waiting on your review first. Pick one and its diff opens in the panel. Expand it to fill the window, in unified or split view with a divider you can drag, and press Cmd+backtick to hide or bring it back without losing your place. Select and copy code, click line numbers to write draft review comments, and post them as one review. Optional Jira grouping, and it can run gh on another computer in your Herdr setup.
+A right-hand panel that lists the open pull requests of the repos you name, with the PR for your current branch and the ones waiting on your review first. Pick one and its diff opens in the panel. Expand it to fill the window, in unified or split view with a divider you can drag, and press Cmd+backtick to hide or bring it back without losing your place. Select and copy code, read everyone's review threads under the lines they're on, click a line number or Reply to write a draft right there, and post your drafts as one review. Optional Jira grouping, and it can run gh on another computer in your Herdr setup.
 
 ![GitHub PRs](preview.png)
 
@@ -37,7 +37,9 @@ A right-hand panel that lists the open pull requests of the repos you name, with
 - **Diff** shows the PR in the panel, with "← Pull requests" to go back. **Expand** opens it in the modal.
 - ⌘` hides and shows the modal. Hidden, it draws nothing, so the window works normally underneath, and showing it again returns the same file, scroll and selection. The first ⌘` opens the modal on the last PR you viewed.
 - In the code, drag to select across lines. Double-click selects a word and triple-click a line. Shift-click extends the selection, ⌘C copies it, and Esc clears it. In split view a selection stays on the side where it started. Copied text has no line numbers or `+`/`−` signs.
-- Clicking a line number picks that line for a comment. A box opens under the diff (⌘↩ adds the draft), with a switch between old and new side for changed lines. Drafts go into your pending GitHub review right away, but others can't see them until you post.
+- Clicking a line number picks that line for a comment. A comment box opens right under that line, inside the diff, as on GitHub: a dim "Comment on line N (new side)" label, a bordered 84px text box, and Cancel and a solid Add draft on the right (⌘↩ adds, Esc cancels). Changed lines in split view also get an Old side / New side switch. Drafts go into your pending GitHub review right away, but others can't see them until you post.
+- Review threads sit under the lines they're on: on that side's half in split view, full width in unified. Each is a bordered box (accent border, `raised` background) with every comment's author in semibold, its age, and the text wrapped in the code font. Your drafts carry an accent "Pending" badge and a red Delete on the right. A "Reply…" field ends each thread and opens the comment box under it; a reply goes into your pending review too. Resolved threads fold to one dim line ("▸ Resolved · 2 comments · author: first words") and open on click. Outdated threads, whose line is gone from the current diff, stay on GitHub.
+- List rows can't have their own click handlers in Herdr, so the diff places a press in a thread or comment box by position. That's also why those boxes draw in the code font: their wrapped height is known before they're drawn.
 - **Review (N)** lists your drafts with × to delete each one, a summary box, and Comment, Request changes and Approve. GitHub wants a summary for Comment and Request changes and shows its error if there's none. Each button turns into "Post Comment?" (and so on) and posts on the second click. Request changes and Approve aren't offered on your own PRs.
 - The palette has "GitHub: show or hide the PR diff" and "GitHub: refresh pull requests".
 
@@ -60,7 +62,7 @@ A right-hand panel that lists the open pull requests of the repos you name, with
 
   `repos` is required. `jira` is optional: `projects` are the ticket prefixes found in branch names and titles, `reviewing` is the JQL for tickets you review, and `inReview` is the status the move button sets. `machine` is optional too: the name of a machine Herdr is connected to (as its sidebar shows it). With it, every `gh` and `jira` call runs there through `exec`'s `on`, so a laptop can use another computer's logins. Without it they run on this computer.
 - Programs: `gh` (signed in), `git`, and optionally [jira-cli](https://github.com/ankitpokhrel/jira-cli) as `jira`. Open uses `open`, `xdg-open` or `rundll32` by platform.
-- GitHub data comes from `gh api graphql`: one query per repo for open PRs, plus `addPullRequestReview`, `addPullRequestReviewThread`, `deletePullRequestReviewComment` and `submitPullRequestReview` for drafts and reviews. Diffs come from `gh pr diff`, and approving from the list uses `gh pr review --approve`.
+- GitHub data comes from `gh api graphql`: one query per repo for open PRs, plus `reviewThreads` for the comments on a PR, and `addPullRequestReview`, `addPullRequestReviewThread`, `addPullRequestReviewThreadReply`, `deletePullRequestReviewComment` and `submitPullRequestReview` for drafts and reviews. Diffs come from `gh pr diff`, and approving from the list uses `gh pr review --approve`.
 - Shared state: `github-prs.full` (the PR the modal shows), `github-prs.last`, `github-prs.shown`, `github-prs.modal` and `github-prs.machine` (the config's `machine`, set on each refresh, so the modal's `gh` calls run in the same place).
 - Commands: `github-prs.toggle` and `github-prs.refresh`, read with `nextCommand()`. `keys.json` binds ⌘` to the first.
 - The "This worktree" check runs `git remote get-url origin` on the machine of the focused terminal's space (`spaces()[i].machine`), so it also works for terminals on another machine. Open links always run on this computer.
@@ -83,6 +85,7 @@ A right-hand panel that lists the open pull requests of the repos you name, with
 - Diff shows a PR with split and unified views, and ↑/↓ moves between files.
 - Expand opens the modal. ⌘` hides it with the window usable underneath, and ⌘` again brings it back on the same file and scroll.
 - Dragging over code shades it `#67a5e8`, and ⌘C puts exactly that text on the clipboard.
-- Clicking a line number, typing and pressing ⌘↩ adds a draft that shows as pending on GitHub, and × deletes it.
+- Clicking a line number opens a comment box under that line. Typing and pressing ⌘↩ adds a draft, which shows in a thread box under the line with a Pending badge, and Delete or × removes it.
+- A PR with review comments shows them under their lines, and Reply… on a thread adds a draft reply to it.
 - Focusing a terminal in a checked-out PR branch shows "This worktree · branch" at the top.
 - `herdr-app check ~/.config/herdr-app/mods/github-prs` passes.

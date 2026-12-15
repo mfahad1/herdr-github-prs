@@ -1,6 +1,6 @@
 # GitHub PRs for Herdr
 
-A mod for the [Herdr](https://herdr.dev) desktop app for reviewing pull requests without leaving Herdr. It doesn't work in the terminal (TUI) version. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and leave draft review comments that post as one review.
+A mod for the [Herdr](https://herdr.dev) desktop app for reviewing pull requests without leaving Herdr. It doesn't work in the terminal (TUI) version. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and read and write review comments right under the lines they're about, as on GitHub. Your comments stay drafts until you post them as one review.
 
 ![Split diff with a draft comment](screenshots/comment.png)
 
@@ -62,7 +62,11 @@ Drag across the code to select it, then press ⌘C or click Copy:
 
 ![Selected lines in the diff](screenshots/select.png)
 
-Click a line number to start a draft comment. Drafts stay on GitHub as a pending review until you post it with Comment, Request changes or Approve. The screenshot at the top shows one.
+Click a line number and a comment box opens right under that line. Drafts stay on GitHub as a pending review until you post it with Comment, Request changes or Approve. The screenshot at the top shows one.
+
+Comments already on the PR show under their lines too, from everyone, with a Reply box at the end of each thread. Resolved threads fold to one line until you click them. This one is from [facebook/react#38032](https://github.com/facebook/react/pull/38032):
+
+![A review thread under its line](screenshots/thread.png)
 
 ## License
 

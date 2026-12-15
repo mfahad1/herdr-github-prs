@@ -2,6 +2,7 @@
 // The file list sits left of the diff and collapses; the bar's file button toggles it.
 // Expand shows the PR in the full-size modal (main.js with props { full }); cmd-` hides and shows it, state kept.
 // Review: click a line number to write a draft comment (your pending GitHub review); Review posts it.
+// Review threads sit under their lines, as on GitHub: everyone's comments, your drafts, a reply box.
 // Drag in the code to select it (double-click: word, triple: line), ⌘C or Copy copies; Esc clears.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
@@ -21,8 +22,10 @@ async function gql(query, vars = {}) {
   return out.data;
 }
 
-const PENDING_Q = `query($o:String!,$r:String!,$n:Int!){ viewer{login} repository(owner:$o,name:$r){ pullRequest(number:$n){
-  id headRefOid author{login} reviews(states:PENDING,first:1){ nodes{ id comments(first:100){ nodes{ id path line originalLine body } } } } } } }`;
+const THREADS_Q = `query($o:String!,$r:String!,$n:Int!){ viewer{login} repository(owner:$o,name:$r){ pullRequest(number:$n){
+  id headRefOid author{login} reviews(states:PENDING,first:1){ nodes{ id } }
+  reviewThreads(first:100){ nodes{ id isResolved path line diffSide
+    comments(first:50){ nodes{ id body createdAt state author{login} } } } } } } }`;
 const EVENTS = { COMMENT: "Comment", APPROVE: "Approve", REQUEST_CHANGES: "Request changes" };
 
 // The modal shows shared "github-prs.full"; a different PR there starts it fresh, the same one keeps its state.
@@ -64,6 +67,37 @@ function sideText(r, side) {
 
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+
+// Comment text wrapped at `cols` columns, on spaces where it can.
+function wrap(text, cols) {
+  const out = [];
+  for (const para of untab(text.replace(/\r/g, "")).split("\n")) {
+    let line = "";
+    for (const word of para.split(" ")) {
+      for (let w = word; ; ) {
+        const next = line ? `${line} ${w}` : w;
+        if (next.length <= cols) { line = next; break; }
+        if (line) { out.push(line); line = ""; continue; }
+        out.push(w.slice(0, cols)); w = w.slice(cols);
+        if (!w) break;
+      }
+    }
+    out.push(line);
+  }
+  while (out.length > 1 && out[out.length - 1] === "") out.pop();
+  return out;
+}
+
+const ago = (iso) => {
+  const m = Math.max(0, (Date.now() - Date.parse(iso)) / 60000);
+  return m < 1 ? "now" : m < 60 ? `${Math.floor(m)}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`;
+};
+
+// Inline boxes (threads, the comment box) draw in the code font, so their wrapped height is known before drawing.
+const PAD = 8, BOX_GAP = 4, NOTE_H = 84, BTN_H = 26;
+const COMPOSE_H = PAD + ROW + 6 + NOTE_H + 6 + BTN_H + PAD;
+// The comment box's buttons, right to left: [id, label, width].
+const COMPOSE_BTNS = [["add", "Add draft", 92], ["cancel", "Cancel", 72], ["side", null, 84]];
 
 // Splits `gh pr diff` output into files, each with numbered rows.
 function parse(text) {
@@ -131,8 +165,8 @@ export default class PrDiff extends View {
     this.cw = 6.9; this.diffW = 0; this.sel = null; this.dragging = false; this.downInText = false; this.resizing = false;
     try { this.splitAt = clampSplit(Number(localStorage.getItem("split-at")) || 0.5); } catch { this.splitAt = 0.5; }
     this.scroll = VirtualListScrollHandle.new(); this.keys = cx.focus_handle();
-    this.pr = null; this.pending = null; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
-    this.note = TextareaState.new({ placeholder: "Comment on this line (⌘↩ adds the draft)", rows: 4 });
+    this.pr = null; this.pending = null; this.threads = []; this.opened = new Set(); this.ver = 0; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
+    this.note = TextareaState.new({ placeholder: "Leave a comment (⌘↩ adds the draft, Esc cancels)", rows: 4 });
     this.note.on("submit", (e, cx) => { if (e.secondary) this.addDraft(cx); });
     this.summary = TextareaState.new({ placeholder: "Review summary (needed for Comment and Request changes)", rows: 3 });
     this.load(cx);
@@ -140,10 +174,15 @@ export default class PrDiff extends View {
 
   async loadPending() {
     const [owner, name] = this.p.repo.split("/");
-    const d = await gql(PENDING_Q, { o: owner, r: name, n: Number(this.p.number) });
+    const d = await gql(THREADS_Q, { o: owner, r: name, n: Number(this.p.number) });
     const pr = d.repository.pullRequest, review = pr.reviews.nodes[0];
-    this.pr = { id: pr.id, head: pr.headRefOid, mine: pr.author?.login === d.viewer.login };
-    this.pending = review ? { id: review.id, comments: review.comments.nodes.map((c) => ({ ...c, line: c.line ?? c.originalLine })) } : null;
+    this.pr = { id: pr.id, head: pr.headRefOid, mine: pr.author?.login === d.viewer.login, me: d.viewer.login };
+    // Threads on a line of the current diff. Outdated ones (no line now) stay on GitHub, as its Files tab does.
+    this.threads = pr.reviewThreads.nodes.filter((th) => th.line != null && th.comments.nodes.length)
+      .map((th) => ({ id: th.id, path: th.path, line: th.line, side: th.diffSide, resolved: th.isResolved, comments: th.comments.nodes }));
+    const drafts = this.threads.flatMap((th) => th.comments.filter((c) => c.state === "PENDING").map((c) => ({ ...c, path: th.path, line: th.line })));
+    this.pending = review ? { id: review.id, comments: drafts } : null;
+    this.ver++;
   }
 
   // Runs one GitHub write, shows how it went, then reloads the drafts.
@@ -167,11 +206,14 @@ export default class PrDiff extends View {
       let id = this.pending?.id;
       if (!id) id = (await gql(`mutation($pr:ID!,$c:GitObjectID!){ addPullRequestReview(input:{pullRequestId:$pr, commitOID:$c}){ pullRequestReview{ id } } }`,
         { pr: this.pr.id, c: this.pr.head })).addPullRequestReview.pullRequestReview.id;
-      await gql(`mutation($id:ID!,$path:String!,$line:Int!,$side:DiffSide!,$body:String!){
+      if (at.reply) await gql(`mutation($id:ID!,$th:ID!,$body:String!){
+        addPullRequestReviewThreadReply(input:{pullRequestReviewId:$id, pullRequestReviewThreadId:$th, body:$body}){ comment{ id } } }`,
+        { id, th: at.reply, body });
+      else await gql(`mutation($id:ID!,$path:String!,$line:Int!,$side:DiffSide!,$body:String!){
         addPullRequestReviewThread(input:{pullRequestReviewId:$id, path:$path, line:$line, side:$side, body:$body}){ thread{ id } } }`,
         { id, path: at.path, line: at.line, side: at.side, body });
-      this.note.set_value(""); this.target = null;
-      return "Draft comment added";
+      this.note.set_value(""); this.setTarget(null);
+      return at.reply ? "Draft reply added" : "Draft comment added";
     });
   }
 
@@ -227,15 +269,63 @@ export default class PrDiff extends View {
   layout(file) {
     const split = this.splitView, fit = (w, x0) => Math.max(20, Math.floor((w - x0 - 12) / this.cw));
     const cols = split ? fit(this.leftW(), SPLIT_X0) : fit(this.diffW, UNI_X0), colsR = split ? fit(this.diffW - this.leftW(), SPLIT_X0) : cols;
-    const key = `${split}:${cols}:${colsR}`;
+    const boxL = this.boxCols("LEFT"), boxR = this.boxCols("RIGHT");
+    const key = `${split}:${cols}:${colsR}:${boxL}:${boxR}:${this.ver}`;
     if (file.lay?.key === key) return file.lay;
     const n = (s, c) => (s == null ? 1 : Math.max(1, Math.ceil(s.length / c)));
-    const lines = (split ? file.split : file.rows).map((r) => split
-      ? (r.left || r.right ? Math.max(n(sideText(r, "L"), cols), n(sideText(r, "R"), colsR)) : 1) : n(sideText(r, "U"), cols));
+    // List items: every diff row, each followed by the thread boxes on its lines and the comment box when it's open there.
+    const byLine = new Map(), at = this.target, items = [];
+    for (const th of this.threads) if (th.path === file.path) {
+      const k = `${th.side}:${th.line}`;
+      byLine.set(k, [...(byLine.get(k) ?? []), th]);
+    }
+    (split ? file.split : file.rows).forEach((r, i) => {
+      const lines = split ? (r.left || r.right ? Math.max(n(sideText(r, "L"), cols), n(sideText(r, "R"), colsR)) : 1) : n(sideText(r, "U"), cols);
+      items.push({ kind: "row", key: `r${i}`, i, lines, size: lines * ROW });
+      const sides = split ? [[r.left?.n, "LEFT"], [r.right?.n, "RIGHT"]]
+        : r.kind === "-" ? [[r.a, "LEFT"]] : r.kind === "+" ? [[r.b, "RIGHT"]] : r.kind === " " ? [[r.a, "LEFT"], [r.b, "RIGHT"]] : [];
+      for (const [line, side] of sides) {
+        if (line == null) continue;
+        const compose = { kind: "compose", key: "compose", i, side, size: 2 * BOX_GAP + COMPOSE_H + 2 };
+        for (const th of byLine.get(`${side}:${line}`) ?? []) {
+          const tl = this.threadLines(th, side === "LEFT" ? boxL : boxR);
+          items.push({ kind: "thread", key: `t${th.id}`, i, side, th, lines: tl, size: 2 * (BOX_GAP + PAD) + 2 + tl.length * ROW });
+          if (at?.reply === th.id) items.push(compose);
+        }
+        if (at && !at.reply && at.path === file.path && at.side === side && at.line === line) items.push(compose);
+      }
+    });
     const tops = []; let y = 0;
-    for (const l of lines) { tops.push(y); y += l * ROW; }
-    return (file.lay = { key, cols, colsR, lines, tops, sizes: lines.map((l) => l * ROW) });
+    for (const it of items) { tops.push(y); y += it.size; }
+    return (file.lay = { key, cols, colsR, items, tops, sizes: items.map((it) => it.size) });
   }
+
+  // Where a side's inline boxes go, as [x, width]: the side's half in split view, the whole width in unified.
+  region(side) {
+    if (!this.splitView) return [0, this.diffW];
+    const l = this.leftW();
+    return side === "LEFT" ? [0, l] : [l, this.diffW - l];
+  }
+
+  // Columns of text in a box: its margin 8, border 1 and padding 10 on each side.
+  boxCols(side) { return Math.max(20, Math.floor((this.region(side)[1] - 38) / this.cw)); }
+
+  // A thread box's lines, each ROW tall. A resolved thread is one folded line until clicked.
+  threadLines(th, cols) {
+    const c0 = th.comments[0], who = (c) => c.author?.login ?? "ghost";
+    if (th.resolved && !this.opened.has(th.id))
+      return [{ type: "fold", text: `▸ Resolved · ${th.comments.length} comment${th.comments.length > 1 ? "s" : ""} · ${who(c0)}: ${c0.body.replace(/\s+/g, " ")}` }];
+    const out = th.resolved ? [{ type: "fold", text: "▾ Resolved" }] : [];
+    th.comments.forEach((c, k) => {
+      if (k) out.push({ type: "gap" });
+      out.push({ type: "head", c });
+      for (const text of wrap(c.body, cols)) out.push({ type: "body", text });
+    });
+    if (this.target?.reply !== th.id) out.push({ type: "reply" });
+    return out;
+  }
+
+  setTarget(target) { this.target = target; this.ver++; if (target) this.note.focus(); }
 
   // Pointer → { side, row, off }. Event positions are window px; rows and scroll are in written px.
   hit(e, file) {
@@ -243,12 +333,14 @@ export default class PrDiff extends View {
     const x = e.local_position.x / zoom, y = e.local_position.y / zoom + this.scroll.offset().y;
     let lo = 0, hi = lay.tops.length - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lay.tops[m] <= y) lo = m; else hi = m - 1; }
-    const line = Math.min(lay.lines[lo] - 1, Math.max(0, Math.floor((y - lay.tops[lo]) / ROW)));
-    const half = this.leftW();
+    const it = lay.items[lo], half = this.leftW();
     const side = !this.splitView ? "U" : this.dragging ? this.sel.side : x < half ? "L" : "R";
+    // An inline box: no text to select; a drag over it ends at the end of the row above.
+    if (it.kind !== "row") return { side, row: it.i, off: Infinity, inText: false, item: it, x, y: y - lay.tops[lo] };
+    const line = Math.min(it.lines - 1, Math.max(0, Math.floor((y - lay.tops[lo]) / ROW)));
     const x0 = this.splitView ? (side === "R" ? half : 0) + SPLIT_X0 : UNI_X0, cols = side === "R" ? lay.colsR : lay.cols;
     const col = Math.max(0, Math.min(cols, Math.round((x - x0) / this.cw)));
-    return { side, row: lo, off: line * cols + col, inText: x >= x0 - 4 };
+    return { side, row: it.i, off: line * cols + col, inText: x >= x0 - 4 };
   }
 
   // The selection in reading order, or null when empty.
@@ -288,7 +380,8 @@ export default class PrDiff extends View {
     const file = this.files[this.pick];
     if (!file || !e.local_position) return;
     const h = this.hit(e, file);
-    this.downInText = h.inText;
+    this.downInText = h.inText || !!h.item;
+    if (h.item) return this.boxClick(h, cx);
     if (!h.inText) return;
     this.keys.focus();
     const text = sideText((this.splitView ? file.split : file.rows)[h.row], h.side) ?? "";
@@ -333,6 +426,78 @@ export default class PrDiff extends View {
     return [i === r.a.row ? r.a.off : 0, i === r.b.row ? r.b.off : Infinity];
   }
 
+  // A press in an inline box. Its parts can't have handlers (list rows can't), so the press is placed by position.
+  boxClick(h, cx) {
+    const it = h.item, [x0, w] = this.region(it.side), right = x0 + w - 19;
+    const k = Math.floor((h.y - BOX_GAP - 1 - PAD) / ROW);
+    if (it.kind === "thread") {
+      const l = it.lines[k], th = it.th;
+      if (!l) return;
+      if (l.type === "fold") { if (this.opened.has(th.id)) this.opened.delete(th.id); else this.opened.add(th.id); this.ver++; }
+      else if (l.type === "reply") this.setTarget({ reply: th.id, path: th.path, line: th.line, side: th.side });
+      else if (l.type === "head" && l.c.state === "PENDING" && h.x >= right - 8 * this.cw) return this.deleteDraft(l.c, cx);
+      else return;
+      cx.notify(); return;
+    }
+    const top = BOX_GAP + 1 + PAD + ROW + 6 + NOTE_H + 6;
+    if (h.y < top || h.y > top + BTN_H) return;
+    let x = right;
+    for (const [id, , width] of COMPOSE_BTNS) {
+      if (id === "side" && !this.target?.other) break;
+      if (h.x >= x - width && h.x <= x) {
+        if (id === "add") this.addDraft(cx);
+        else if (id === "cancel") this.setTarget(null);
+        else { const { other, ...cur } = this.target; this.setTarget({ ...other, other: cur }); }
+        cx.notify(); return;
+      }
+      x -= width + 6;
+    }
+  }
+
+  // The frame every inline box sits in: under its side, as wide as that side less a margin.
+  boxFrame(it, t, accent) {
+    const [x0, w] = this.region(it.side);
+    return [h_flex().w_full().h(it.size).flex_none().py(BOX_GAP).pl(x0 + 8),
+      v_flex().w(w - 16).h_full().flex_none().px(10).py(PAD).rounded(6).border_1().border_color(accent).bg(t.raised)];
+  }
+
+  threadBox(it, t) {
+    const th = it.th, [outer, box] = this.boxFrame(it, t, th.resolved ? t.border : t.accent + "88");
+    const line = (l) => {
+      const row = h_flex().h(ROW).flex_none().items_center().gap(8).whitespace_nowrap().overflow_hidden();
+      if (l.type === "gap") return row;
+      if (l.type === "fold") return row.text_color(t.dim).child(div().flex_1().min_w(0).truncate().child(l.text));
+      if (l.type === "body") return row.child(l.text);
+      if (l.type === "reply") return row.child(div().flex_1().h(ROW - 2).px(6).flex().items_center().rounded(4)
+        .border_1().border_color(t.border).bg(t.background).text_color(t.dim).cursor_text().child("Reply…"));
+      const c = l.c, draft = c.state === "PENDING";
+      return row.child(div().font_semibold().child(c.author?.login ?? "ghost"))
+        .child(div().text_color(t.dim).child(ago(c.createdAt)))
+        .when(draft, (e) => e.child(div().px(4).rounded(3).border_1().border_color(t.accent).text_color(t.accent).child("Pending")))
+        .child(div().flex_1())
+        .when(draft, (e) => e.child(div().text_color(t.ansi1).cursor_pointer().child("Delete")));
+    };
+    return outer.child(box.children(it.lines.map(line)));
+  }
+
+  composeBox(it, t) {
+    const at = this.target, [outer, box] = this.boxFrame(it, t, t.accent);
+    const label = at.reply ? "Reply to this thread" : `Comment on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`;
+    const btns = COMPOSE_BTNS.filter(([id]) => id !== "side" || !!at.other).reverse().map(([id, text, width]) => {
+      const add = id === "add";
+      return div().w(width).h(BTN_H).flex_none().flex().items_center().justify_center().rounded(6).border_1().cursor_pointer()
+        .border_color(add ? t.accent : t.border).bg(add ? t.accent : t.background).text_color(add ? t.background : t.foreground)
+        .child(add && this.posting === "Draft comment" ? "Adding…" : text ?? (at.side === "LEFT" ? "New side" : "Old side"));
+    });
+    return outer.child(box
+      .child(div().h(ROW).flex_none().text_color(t.dim).truncate().child(label))
+      .child(div().h(6).flex_none())
+      .child(div().h(NOTE_H).flex_none().rounded(6).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+        .child(Textarea.new(this.note).size_full().text_size(12.5)))
+      .child(div().h(6).flex_none())
+      .child(h_flex().h(BTN_H).flex_none().gap(6).justify_end().children(btns)));
+  }
+
   button(id, label, t, onClick) {
     return div().id(id).h(26).px(10).flex().items_center().rounded(6).text_size(12).cursor_pointer()
       .bg(t.raised).border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
@@ -350,8 +515,9 @@ export default class PrDiff extends View {
   }
 
   // A clicked row's commentable line. Split rows take the new side; `other` is the old one when it differs.
-  clickRow(i, cx) {
-    if (this.downInText) return;
+  clickRow(key, cx) {
+    if (this.downInText || !key.startsWith("r")) return;
+    const i = Number(key.slice(1));
     const file = this.files[this.pick];
     const r = (this.splitView ? file?.split : file?.rows)?.[i];
     if (!r) return;
@@ -363,7 +529,7 @@ export default class PrDiff extends View {
     } else if (r.kind === "+" || r.kind === " ") target = { path: file.path, line: r.b, side: "RIGHT" };
     else if (r.kind === "-") target = { path: file.path, line: r.a, side: "LEFT" };
     if (!target) return;
-    this.target = target; this.note.focus(); cx.notify();
+    this.setTarget(target); cx.notify();
   }
 
   diffRow({ kind, a, b, text }, t, i) {
@@ -394,19 +560,6 @@ export default class PrDiff extends View {
     };
     // Long lines wrap, so a row is as tall as its longer half (layout() gives the list that height).
     return h_flex().w_full().flex_none().items_stretch().child(half(r.left, true)).child(half(r.right, false));
-  }
-
-  composer(t) {
-    const at = this.target;
-    return v_flex().flex_none().p(10).gap(6).border_t(1).border_color(t.border).bg(t.raised)
-      .child(h_flex().gap(6).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().flex_1().min_w(0).truncate().child(`Draft on ${at.path.split("/").pop()}:${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`))
-        .when(!!at.other, (e) => e.child(this.button("note-side", at.side === "LEFT" ? "New side" : "Old side", t, (cx) => {
-          const { other, ...cur } = at; this.target = { ...other, other: cur }; cx.notify();
-        })))
-        .child(this.button("note-cancel", "Cancel", t, (cx) => { this.target = null; cx.notify(); }))
-        .child(this.button("note-add", this.posting === "Draft comment" ? "Adding…" : "Add draft", t, (cx) => this.addDraft(cx))))
-      .child(Textarea.new(this.note).w_full().h(84).text_size(12.5));
   }
 
   reviewPanel(t) {
@@ -470,14 +623,17 @@ export default class PrDiff extends View {
       .child(Scrollbar.vertical("pr-files").absolute().inset_0());
 
     const split = this.splitView, rows = (split ? file?.split : file?.rows) ?? [];
-    const draw = (r, i) => split ? this.splitRow(r, t, i) : this.diffRow(r, t, i), list_id = `pr-diff-${split ? "s" : "u"}-${this.pick}`;
-    const zoom = settings().zoom ?? 1, sizes = file && this.diffW ? this.layout(file).sizes : ROW;
+    const list_id = `pr-diff-${split ? "s" : "u"}-${this.pick}`, zoom = settings().zoom ?? 1;
+    const lay = file && this.diffW ? this.layout(file) : null, items = lay?.items ?? [];
+    const draw = (it) => it.kind === "thread" ? this.threadBox(it, t) : it.kind === "compose" ? this.composeBox(it, t)
+      : split ? this.splitRow(rows[it.i], t, it.i) : this.diffRow(rows[it.i], t, it.i);
     const diff = div().id("pr-diff").flex_1().min_w(0).h_full().relative()
       .font_family(settings().font_family ?? "JetBrains Mono").text_size(11.5)
       .on_size_change((s, cx) => { const w = s.width / zoom; if (Math.abs(w - this.diffW) > 0.5) { this.diffW = w; cx.notify(); } })
       .track_focus(this.keys)
       .on_key_down((e, cx) => {
         if (e.keystroke === "cmd-c" && this.range()) { this.copy(cx); cx.stop_propagation(); }
+        else if (e.keystroke === "escape" && this.target) { this.setTarget(null); cx.notify(); cx.stop_propagation(); }
         else if (e.keystroke === "escape" && this.sel) { this.sel = null; cx.notify(); cx.stop_propagation(); }
       })
       .on_mouse_down("left", (e, cx) => this.press(e, cx))
@@ -490,9 +646,9 @@ export default class PrDiff extends View {
       .child(h_flex().absolute().top(0).left(0).h(0).overflow_hidden()
         .child(div().id("pr-cw").flex_none().whitespace_nowrap().child("0".repeat(100))
           .on_size_change((s, cx) => { const w = s.width / zoom / 100; if (w > 0 && Math.abs(w - this.cw) > 0.005) { this.cw = w; cx.notify(); } })))
-      .when(!!file && this.diffW > 0, (e) => e.child(v_virtual_list(list_id, rows.length, sizes, (i) => String(i),
-          (range) => rows.slice(range.start, range.end).map((r, j) => draw(r, range.start + j)))
-        .track_scroll(this.scroll).on_item_click((key, cx) => this.clickRow(Number(key), cx)).size_full()))
+      .when(!!lay, (e) => e.child(v_virtual_list(list_id, items.length, lay.sizes, (k) => items[k].key,
+          (range) => items.slice(range.start, range.end).map(draw))
+        .track_scroll(this.scroll).on_item_click((key, cx) => this.clickRow(key, cx)).size_full()))
       .child(Scrollbar.vertical(list_id).absolute().inset_0())
       // The split divider: drag to widen a half, double-click for 50/50.
       .when(split && !!file && this.diffW > 0, (e) => e.child(div().id("pr-divider").absolute().top(0).bottom(0).left(this.leftW() - 3).w(7)
@@ -524,7 +680,6 @@ export default class PrDiff extends View {
       ? div().flex_1().p(16).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? "Loading diff…")
       : v_flex().flex_1().min_h(0).child(bar)
         .child(h_flex().flex_1().min_h(0).when(this.showFiles, (e) => e.child(fileList)).child(diff))
-        .when(!!this.target, (e) => e.child(this.composer(t)))
         .when(this.reviewOpen, (e) => e.child(this.reviewPanel(t)));
 
     return v_flex().id("github-pr-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
