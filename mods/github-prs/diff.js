@@ -57,6 +57,7 @@ const ROW = 20;
 const UNI_X0 = 126, SPLIT_X0 = 80;
 // The split divider stays between 15% and 85% of the width.
 const clampSplit = (r) => Math.min(0.85, Math.max(0.15, r));
+const LIST_W = 210, clampList = (w) => Math.round(Math.min(520, Math.max(140, w)));
 // Selected code: the blue the terminal selection uses (the theme's own selection color is too faint on the tinted rows).
 const SELECT_BG = "#67a5e8";
 
@@ -148,8 +149,8 @@ function norm(path) {
   for (const s of path.split("/")) { if (s === "..") out.pop(); else if (s && s !== ".") out.push(s); }
   return out.join("/");
 }
-// `texts` maps path to file text. Ties go to a file that uses the one just placed (a spec right after its
-// subject), then to non-test files, then to fewer added import lines, then to path order. An import cycle takes the least-blocked file.
+// `texts` maps path to file text. Test files all go last. Ties go to a file that uses the one just placed,
+// then to fewer added import lines, then to path order. An import cycle takes the least-blocked file.
 export function buildOrder(files, texts) {
   const stems = files.map((f) => stem(f.path));
   const deps = files.map((f, i) => {
@@ -164,7 +165,7 @@ export function buildOrder(files, texts) {
   const left = new Set(files.keys()), out = [];
   while (left.size) {
     const last = out.at(-1), blocked = (i) => [...deps[i]].filter((j) => left.has(j)).length;
-    const key = (i) => [blocked(i), last != null && deps[i].has(last) ? 0 : 1, TEST.test(files[i].path) ? 1 : 0, fresh[i], i];
+    const key = (i) => [TEST.test(files[i].path) ? 1 : 0, blocked(i), last != null && deps[i].has(last) ? 0 : 1, fresh[i], i];
     const best = [...left].map((i) => key(i)).sort((x, y) => { for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k] - y[k]; return 0; })[0].at(-1);
     left.delete(best); out.push(best);
   }
@@ -202,6 +203,8 @@ export default class PrDiff extends View {
     // Text selection is drawn here, not by GPUI: rows in a virtual list can't hold one. Lines wrap at a
     // column count from the measured character width, so a pointer maps to a row and character.
     this.cw = 6.9; this.diffW = 0; this.sel = null; this.dragging = false; this.downInText = false; this.resizing = false;
+    try { this.listW = clampList(Number(localStorage.getItem("files-w")) || LIST_W); } catch { this.listW = LIST_W; }
+    this.resizingList = false;
     try { this.splitAt = clampSplit(Number(localStorage.getItem("split-at")) || 0.5); } catch { this.splitAt = 0.5; }
     this.scroll = VirtualListScrollHandle.new(); this.keys = cx.focus_handle();
     this.pr = null; this.pending = null; this.threads = []; this.viewed = new Set(); this.opened = new Set(); this.ver = 0; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
@@ -737,7 +740,18 @@ export default class PrDiff extends View {
         cx.spawn(async (cx) => this.sortFiles(cx));
       })
       .child(label);
-    const fileList = v_flex().w(210).h_full().flex_none().border_r(1).border_color(t.border)
+    const fileList = v_flex().id("pr-file-list").w(this.listW).h_full().flex_none()
+      // Resizing from the edge below: positions are taken against the list, whose left side stays put.
+      .on_window_mouse_move((e, cx) => {
+        if (!this.resizingList || e.pressed_button !== "left" || !e.local_position) return;
+        const w = clampList(e.local_position.x / (settings().zoom ?? 1));
+        if (w !== this.listW) { this.listW = w; cx.notify(); }
+      })
+      .on_window_mouse_up("left", () => {
+        if (!this.resizingList) return;
+        this.resizingList = false;
+        try { localStorage.setItem("files-w", String(this.listW)); } catch {}
+      })
       .child(h_flex().flex_none().m(6).mb(0).p(2).gap(2).rounded(7).bg(t.raised).border_1().border_color(t.border)
         .child(orderBtn("path", "By path")).child(orderBtn("deps", this.sorting ? "Sorting…" : "By dependency")))
       .child(div().flex_1().min_h(0).relative()
@@ -756,6 +770,15 @@ export default class PrDiff extends View {
           .when(parts.length > 0, (e) => e.child(div().pl(40).text_size(10.5).text_color(t.dim).truncate().child(parts.join("/"))));
       })))
       .child(Scrollbar.vertical("pr-files").absolute().inset_0()));
+    // The edge between the file list and the diff: drag to resize, double-click for the default width.
+    const edge = div().id("pr-file-edge").w(5).h_full().flex_none().border_l(1).border_color(t.border).cursor_col_resize()
+        .when(this.resizingList, (s) => s.bg(t.accent + "66")).hover((s) => s.bg(t.accent + "44"))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          if (e.click_count >= 2) { this.listW = LIST_W; try { localStorage.setItem("files-w", String(LIST_W)); } catch {} }
+          else this.resizingList = true;
+          cx.notify();
+        });
 
     const split = this.splitView, rows = (split ? file?.split : file?.rows) ?? [];
     const list_id = `pr-diff-${split ? "s" : "u"}-${this.pick}`, zoom = settings().zoom ?? 1;
@@ -816,7 +839,7 @@ export default class PrDiff extends View {
     const body = this.error || (this.loading && !this.files.length)
       ? div().flex_1().p(16).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? "Loading diff…")
       : v_flex().flex_1().min_h(0).child(bar)
-        .child(h_flex().flex_1().min_h(0).when(this.showFiles, (e) => e.child(fileList)).child(diff))
+        .child(h_flex().flex_1().min_h(0).when(this.showFiles, (e) => e.child(fileList).child(edge)).child(diff))
         .when(this.reviewOpen, (e) => e.child(this.reviewPanel(t)));
 
     return v_flex().id("github-pr-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
