@@ -33,7 +33,7 @@ A right-hand panel that lists the open pull requests of the repos you name, with
 - The PR list refreshes every 2 minutes and on Refresh. The config file is read again on every refresh. While there's no config, the panel checks for it every 5 seconds.
 - The "This worktree" group follows the focused pane within a second. Inside every group, the worktree's PR sorts first, then PRs you review, then the rest by last update.
 - Search matches every word: `@name` against the author, anything else against title, number, branch or ticket key. Groups with no match disappear.
-- Clicking a group header opens or closes it, and the panel remembers which ones are open. Clicking a PR opens it to show its branch and the actions: **Diff**, **Open** (system browser), **Copy link**, **`KEY` → In Review** (moves the Jira ticket; only with Jira), and **Approve**, which asks "Confirm approve" first and isn't offered on your own PRs.
+- Clicking a group header opens or closes it, and the panel remembers which ones are open. Clicking a PR opens it to show its branch and the actions: **Diff**, **Open** (system browser), **Copy link**, **`KEY` → In Review** (moves the Jira ticket to the `inReview` status, so the label shows your board's name for it; only with Jira, and hidden while the Jira query fails, for example when jira-cli is missing or signed out), and **Approve**, which asks "Confirm approve" first and isn't offered on your own PRs.
 - **Diff** shows the PR in the panel, with "← Pull requests" to go back. **Expand** opens it in the modal.
 - ⌘` hides and shows the modal. Hidden, it draws nothing, so the window works normally underneath, and showing it again returns the same file, scroll and selection. The first ⌘` opens the modal on the last PR you viewed.
 - In the code, drag to select across lines. Double-click selects a word and triple-click a line. Shift-click extends the selection, ⌘C copies it, and Esc clears it. In split view a selection stays on the side where it started. Copied text has no line numbers or `+`/`−` signs.
@@ -79,7 +79,7 @@ A right-hand panel that lists the open pull requests of the repos you name, with
 
 - With no config file, typing `https://github.com/facebook/react, reactjs/react.dev.git` in the setup field and pressing Show PRs writes `{"repos": ["facebook/react", "reactjs/react.dev"]}` and lists their PRs.
 - With a config naming two public repos and no `jira`, the panel lists their open PRs under Mine and one group per repo, with no Reviewing group.
-- Adding a `jira` section with your project key and review JQL makes Reviewing (Jira) list your review tickets' PRs, and "KEY → In Review" moves a ticket.
+- Adding a `jira` section with your project key and review JQL makes Reviewing (Jira) list your review tickets' PRs, and "KEY → In Review" moves a ticket. Set `inReview` if your board calls that status something else, such as "Code Review".
 - Diff shows a PR with split and unified views, and ↑/↓ moves between files.
 - Expand opens the modal. ⌘` hides it with the window usable underneath, and ⌘` again brings it back on the same file and scroll.
 - Dragging over code shades it `#67a5e8`, and ⌘C puts exactly that text on the clipboard.

@@ -247,7 +247,8 @@ export default class GithubPrs extends View {
       .child(this.action(`diff-${id}`, "Diff", t, (cx) => this.diff(pr, cx), { solid: true }))
       .child(this.action(`open-${id}`, "Open", t, (cx) => cx.spawn(async () => { await openUrl(pr.url); })))
       .child(this.action(`copy-${id}`, "Copy link", t, (cx) => this.copy(pr, cx)))
-      .when(pr.keys.length > 0 && this.busy !== pr.key, (e) => e.child(this.action(`jira-${id}`, `${pr.keys.join(", ")} → ${this.cfg?.jira?.inReview}`, t, (cx) => this.moveToReview(pr, cx))))
+      // Hidden while the Jira query fails (jira-cli missing or signed out): the Reviewing group shows why.
+      .when(pr.keys.length > 0 && !this.jiraError && this.busy !== pr.key, (e) => e.child(this.action(`jira-${id}`, `${pr.keys.join(", ")} → ${this.cfg?.jira?.inReview}`, t, (cx) => this.moveToReview(pr, cx))))
       .when(!mine && this.busy !== pr.key, (e) => this.confirming === id
         ? e.child(this.action(`yes-${id}`, "Confirm approve", t, (cx) => this.approve(pr, cx), { danger: true }))
           .child(this.action(`no-${id}`, "Cancel", t, (cx) => { this.confirming = null; cx.notify(); }))
