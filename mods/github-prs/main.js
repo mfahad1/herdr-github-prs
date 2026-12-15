@@ -96,7 +96,7 @@ export default class GithubPrs extends View {
     }
     this.prs = []; this.byRepo = {}; this.reviewKeys = []; this.me = null; this.cfg = null; this.cfgError = null;
     this.expanded = new Set(load("expanded", ["reviewing", "mine"]));
-    this.query = ""; this.open = null; this.confirming = null; this.busy = null;
+    this.query = ""; this.open = null; this.confirming = null; this.busy = null; this.status = {};
     this.error = null; this.jiraError = null; this.loaded = false;
     this.input = InputState.new({ placeholder: "Search title, #, branch or ticket · @author" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value().trim().toLowerCase(); cx.notify(); });
@@ -196,12 +196,26 @@ export default class GithubPrs extends View {
     });
   }
 
-  moveToReview(pr, cx) {
+  // The Jira status of a PR's tickets, fetched when its row opens. A key Jira doesn't know is left out.
+  loadStatus(keys, cx) {
+    cx.spawn(async (cx) => {
+      const r = await jira(["issue", "list", "-q", `key in (${keys.join(", ")})`, "--plain", "--columns", "key,status", "--no-headers"]).catch(() => null);
+      if (r?.code !== 0) return;
+      for (const line of r.stdout.split("\n")) {
+        const [key, status] = line.split("\t").map((x) => x.trim());
+        if (key && status) this.status[key.toUpperCase()] = status;
+      }
+      cx.notify();
+    });
+  }
+
+  moveToReview(pr, keys, cx) {
     this.busy = pr.key; this.busyLabel = "Moving ticket…"; cx.notify();
     cx.spawn(async (cx) => {
-      for (const key of pr.keys) {
+      for (const key of keys) {
         const status = this.cfg.jira.inReview;
         const r = await jira(["issue", "move", key, status]).catch((e) => ({ code: 1, stderr: String(e) }));
+        if (r.code === 0) this.status[key] = status;
         notify(r.code === 0 ? { title: `Moved to ${status}`, body: key, level: "success" }
           : { title: `Couldn't move ${key}`, body: (r.stderr || r.stdout).trim(), level: "error" });
       }
@@ -231,6 +245,10 @@ export default class GithubPrs extends View {
 
   row(pr, group, t) {
     const id = `${group}-${pr.key}`, open = this.open === id, mine = pr.author === this.me;
+    // Tickets already in the review status show as a green label; the rest get the move button, with their status once known.
+    const inReview = this.cfg?.jira?.inReview ?? "", jiraOn = pr.keys.length > 0 && !this.jiraError;
+    const reviewed = pr.keys.filter((k) => this.status[k]?.toLowerCase() === inReview.toLowerCase());
+    const toMove = pr.keys.filter((k) => !reviewed.includes(k));
     const ci = pr.ci === "SUCCESS" ? t.ansi2 : pr.ci === "FAILURE" || pr.ci === "ERROR" ? t.ansi1 : pr.ci ? t.blocked : t.dim;
     const meta = h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
       .child(div().size(7).flex_none().rounded(4).bg(ci))
@@ -248,7 +266,10 @@ export default class GithubPrs extends View {
       .child(this.action(`open-${id}`, "Open", t, (cx) => cx.spawn(async () => { await openUrl(pr.url); })))
       .child(this.action(`copy-${id}`, "Copy link", t, (cx) => this.copy(pr, cx)))
       // Hidden while the Jira query fails (jira-cli missing or signed out): the Reviewing group shows why.
-      .when(pr.keys.length > 0 && !this.jiraError && this.busy !== pr.key, (e) => e.child(this.action(`jira-${id}`, `${pr.keys.join(", ")} → ${this.cfg?.jira?.inReview}`, t, (cx) => this.moveToReview(pr, cx))))
+      .when(jiraOn && reviewed.length > 0, (e) => e.child(h_flex().h(24).px(9).gap(5).items_center().rounded(6).text_size(11.5)
+        .border_1().border_color(t.ansi2 + "88").bg(t.ansi2 + "1f").text_color(t.ansi2).child(`✓ ${reviewed.join(", ")} · ${inReview}`)))
+      .when(jiraOn && toMove.length > 0 && this.busy !== pr.key, (e) => e.child(this.action(`jira-${id}`,
+        `${toMove.map((k) => this.status[k] ? `${k} (${this.status[k]})` : k).join(", ")} → ${inReview}`, t, (cx) => this.moveToReview(pr, toMove, cx))))
       .when(!mine && this.busy !== pr.key, (e) => this.confirming === id
         ? e.child(this.action(`yes-${id}`, "Confirm approve", t, (cx) => this.approve(pr, cx), { danger: true }))
           .child(this.action(`no-${id}`, "Cancel", t, (cx) => { this.confirming = null; cx.notify(); }))
@@ -256,7 +277,11 @@ export default class GithubPrs extends View {
       .when(this.busy === pr.key, (e) => e.child(div().text_size(11).text_color(t.dim).child(this.busyLabel)));
     return v_flex().id(`pr-${id}`).flex_none().px(10).py(7).gap(3).rounded(8).cursor_pointer()
       .when(open, (e) => e.bg(t.selected)).hover((s) => s.bg(open ? t.selected : t.hover))
-      .on_click((_e, cx) => { this.open = open ? null : id; this.confirming = null; cx.notify(); })
+      .on_click((_e, cx) => {
+        this.open = open ? null : id; this.confirming = null;
+        if (!open && this.cfg?.jira && pr.keys.length && !this.jiraError) this.loadStatus(pr.keys, cx);
+        cx.notify();
+      })
       .child(div().text_size(12.5).when(!open, (e) => e.truncate()).child(pr.title))
       .child(meta)
       .when(open, (e) => e.child(div().text_size(11).text_color(t.muted).truncate().child(pr.branch)).child(actions));
