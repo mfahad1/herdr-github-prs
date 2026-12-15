@@ -1,6 +1,6 @@
 # GitHub PRs for Herdr
 
-A [Herdr](https://herdr.dev) mod for reviewing pull requests without leaving Herdr. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and leave draft review comments that post as one review.
+A mod for the [Herdr](https://herdr.dev) desktop app for reviewing pull requests without leaving Herdr. It doesn't work in the terminal (TUI) version. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and leave draft review comments that post as one review.
 
 ![Split diff with a draft comment](screenshots/comment.png)
 
