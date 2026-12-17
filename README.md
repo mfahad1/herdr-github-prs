@@ -66,7 +66,7 @@ Drag across the code to select it, then press ⌘C or click Copy:
 
 ![Selected lines in the diff](screenshots/select.png)
 
-Click a line number and a comment box opens right under that line. Add draft is the default: drafts stay on GitHub as a pending review. When you're done, the solid Finish review button at the top posts them all at once as Comment, Request changes or Approve, with an optional summary. Comment now posts a single comment right away instead. It only shows when you have no review in progress, because GitHub refuses single comments while one is pending. The screenshot at the top shows the comment box.
+Click a line number and a comment box opens right under that line. Add draft is the default: drafts stay on GitHub as a pending review. When you're done, the solid Finish review button at the top lists your drafts (click one to jump to its line) and posts them all at once as Comment, Request changes or Approve, with an optional summary. Comment now posts a single comment right away instead. It only shows when you have no review in progress, because GitHub refuses single comments while one is pending. The screenshot at the top shows the comment box.
 
 Comments already on the PR show under their lines too, from everyone, with a Reply box at the end of each thread. Resolved threads fold to one line until you click them. This one is from [facebook/react#38032](https://github.com/facebook/react/pull/38032):
 

@@ -222,7 +222,7 @@ export default class PrDiff extends View {
     // Threads on a line of the current diff. Outdated ones (no line now) stay on GitHub, as its Files tab does.
     this.threads = pr.reviewThreads.nodes.filter((th) => th.line != null && th.comments.nodes.length)
       .map((th) => ({ id: th.id, path: th.path, line: th.line, side: th.diffSide, resolved: th.isResolved, comments: th.comments.nodes }));
-    const drafts = this.threads.flatMap((th) => th.comments.filter((c) => c.state === "PENDING").map((c) => ({ ...c, path: th.path, line: th.line })));
+    const drafts = this.threads.flatMap((th) => th.comments.filter((c) => c.state === "PENDING").map((c) => ({ ...c, path: th.path, line: th.line, thread: th.id })));
     this.pending = review ? { id: review.id, comments: drafts } : null;
     // GitHub's own "Viewed" ticks. A file that changed since you ticked it comes back unticked (DISMISSED).
     // shortcut: only the first 100 files' ticks load, page through files if PRs that big need them.
@@ -693,16 +693,30 @@ export default class PrDiff extends View {
         ? `Finish your review: ${drafts.length === 1 ? "1 draft comment goes" : `${drafts.length} draft comments go`} out with it. Pick how to post it.`
         : "No draft comments. Click a line in the diff to add one."))
       .child(v_flex().id("rv-drafts").max_h(110).overflow_y_scroll().gap(2).children(drafts.map((c) =>
-        h_flex().gap(6).items_center().text_size(11.5)
-          .child(div().flex_none().text_color(t.muted).child(`${c.path.split("/").pop()}:${c.line}`))
+        h_flex().id(`rv-draft-${c.id}`).gap(6).items_center().text_size(11.5).px(4).rounded(5).cursor_pointer()
+          .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.showDraft(c, cx))
+          .child(div().flex_none().text_color(t.accent).child(`${c.path.split("/").pop()}:${c.line}`))
           .child(div().flex_1().min_w(0).truncate().child(c.body.replace(/\s+/g, " ")))
-          .child(this.button(`rv-del-${c.id}`, "×", t, (cx) => this.deleteDraft(c, cx))))))
+          .child(this.button(`rv-del-${c.id}`, "×", t, (cx) => { cx.stop_propagation(); this.deleteDraft(c, cx); })))))
       .child(div().h(64).flex_none().rounded(6).border_1().border_color(t.border).bg(t.background).overflow_hidden()
         .child(Textarea.new(this.summary).size_full().text_size(12.5)))
       .child(h_flex().gap(6).justify_end()
         .when(!!this.posting, (e) => e.child(div().text_size(11.5).text_color(t.dim).child(`${this.posting}…`)))
         .child(submit("COMMENT"))
         .when(!this.pr?.mine, (e) => e.child(submit("REQUEST_CHANGES")).child(submit("APPROVE"))));
+  }
+
+  // Shows a draft's thread in the diff: picks its file and scrolls its comment box to the middle.
+  showDraft(c, cx) {
+    const i = this.files.findIndex((f) => f.path === c.path);
+    if (i < 0) return;
+    this.pick = i; this.sel = null;
+    if (!this.opened.has(c.thread)) { this.opened.add(c.thread); this.ver++; } // a resolved thread unfolds
+    if (this.diffW) {
+      const k = this.layout(this.files[i]).items.findIndex((it) => it.key === `t${c.thread}`);
+      if (k >= 0) this.scroll.scroll_to_item(k, "center");
+    }
+    cx.notify();
   }
 
   setView(split, cx) {
