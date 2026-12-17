@@ -844,6 +844,9 @@ export default class PrDiff extends View {
         .child(div().flex_none().text_size(11).text_color(t.dim).child(`${this.pick + 1}/${this.files.length}`))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(file?.path ?? "")))
       .when(!!this.range(), (e) => e.child(this.button("pr-copy", "Copy  ⌘C", t, (cx) => this.copy(cx))))
+      // The drafts list (the review panel) from where you read, not only the header's Finish review.
+      .when(drafts > 0, (e) => e.child(this.button("pr-drafts", this.reviewOpen ? "Hide drafts" : `Drafts (${drafts})`, t,
+        (cx) => { this.reviewOpen = !this.reviewOpen; this.confirm = null; cx.notify(); })))
       .when(!!file && !!this.pr, (e) => e.child(this.button("pr-viewed", this.viewed.has(file.path) ? "✓ Viewed" : "Viewed", t,
         (cx) => this.toggleViewed(file.path, cx))))
       .child(this.button("pr-view", split ? "Unified" : "Split", t, (cx) => this.setView(!split, cx)))
