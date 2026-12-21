@@ -2,6 +2,8 @@
 
 A mod for the [Herdr](https://herdr.dev) desktop app for reviewing pull requests without leaving Herdr. It doesn't work in the terminal (TUI) version. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and read and write review comments right under the lines they're about, as on GitHub. Your comments stay drafts until you post them as one review.
 
+It also works from a second computer that has no GitHub or Jira login. If Herdr there is connected to your main machine, point the mod at that machine and it runs every `gh` and `jira` call there, with the logins you already set up. Nothing gets installed or signed in on the second computer. See [Use another computer's logins](#optional-extras).
+
 ![Split diff with a draft comment](screenshots/comment.png)
 
 ## Install
