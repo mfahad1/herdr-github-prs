@@ -4,9 +4,12 @@
 // Review: click a line number to write a draft comment (your pending GitHub review); Review posts it.
 // Review threads sit under their lines, as on GitHub: everyone's comments, your drafts, a reply box.
 // Drag in the code to select it (double-click: word, triple: line), ⌘C or Copy copies; Esc clears.
+// Local mode (props { local: { cwd, on, branch, terminal } }): a repo's own changes, no PR or GitHub needed.
+// Uncommitted, or the whole branch since it left the default branch. Ticks and notes stay on this computer;
+// notes go as one message to an agent session running in that repo (hc send), the one you pick.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea } from "gpui-base";
-import { exec, theme, settings, openOverlay, shared, setShared, notify, window as appWindow } from "herdr";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle, TextareaState, Textarea, InputState, Input } from "gpui-base";
+import { exec, hc, home, agents, theme, settings, openOverlay, shared, setShared, notify, readTextFile, window as appWindow } from "herdr";
 
 // gh api graphql; strings go as -f (kept as text), numbers as -F.
 // The machine gh and jira run on: the config's optional "machine" (a machine Herdr is connected to), else this computer.
@@ -67,6 +70,28 @@ function sideText(r, side) {
   return s ? (s.text === " " ? "" : s.text) : null;
 }
 
+// Every place `q` occurs in the files' text, ignoring case, in file and line order: { path, row, side, off }.
+// Split view lists a context line once (on the right), though both halves show it.
+const MAX_HITS = 5000;
+export function findHits(files, split, q) {
+  const hits = [], needle = q.toLowerCase();
+  if (!needle) return hits;
+  for (const f of files) {
+    const rows = split ? f.split : f.rows;
+    for (let row = 0; row < rows.length; row++) {
+      for (const side of split ? ["L", "R"] : ["U"]) {
+        if (side === "L" && rows[row].left?.kind === " ") continue;
+        const text = sideText(rows[row], side)?.toLowerCase();
+        for (let off = text ? text.indexOf(needle) : -1; off >= 0; off = text.indexOf(needle, off + needle.length)) {
+          hits.push({ path: f.path, row, side, off });
+          if (hits.length >= MAX_HITS) return hits;
+        }
+      }
+    }
+  }
+  return hits;
+}
+
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
 
@@ -101,6 +126,7 @@ const COMPOSE_H = PAD + ROW + 6 + NOTE_H + 6 + BTN_H + PAD;
 // The comment box's buttons, right to left: [id, label, width].
 // "Add draft" is the default (⌘↩ too). "Comment now" posts at once, and only shows with no review in progress:
 // GitHub refuses a single comment or reply while you have a pending review, and its own page hides them then too.
+const EDIT_BTNS = [["save", "Save", 72], ["cancel", "Cancel", 72]];
 const COMPOSE_BTNS = [["add", "Add draft", 92], ["now", "Comment now", 106], ["cancel", "Cancel", 72], ["side", null, 84]];
 
 // Splits `gh pr diff` output into files, each with numbered rows.
@@ -110,7 +136,7 @@ function parse(text) {
   for (const line of text.replace(/\n$/, "").split("\n")) {
     const head = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
     if (head) {
-      file = { path: head[2], from: head[1], status: "M", add: 0, del: 0, rows: [], binary: false };
+      file = { path: head[2], from: head[1], status: "M", add: 0, del: 0, rows: [], binary: false, end: null };
       files.push(file); continue;
     }
     if (!file) continue;
@@ -122,16 +148,25 @@ function parse(text) {
       continue;
     }
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
-    if (hunk) { old = +hunk[1]; next = +hunk[2]; file.rows.push({ kind: "@", text: line }); continue; }
+    if (hunk) {
+      // gap: the new-side lines hidden above this hunk, and how far the old side's numbers are off from them.
+      const from = file.end ? next : 1;
+      old = +hunk[1]; next = +hunk[2];
+      file.rows.push({ kind: "@", text: line, gi: file.rows.length, gap: { from, to: next - 1, shift: old - next } });
+      file.end = true; continue;
+    }
     const kind = line[0], body = untab(line.slice(1)) || " ";
     const text = body.length > 4000 ? body.slice(0, 4000) + "… (line truncated)" : body;
     if (kind === "+") { file.add++; file.rows.push({ kind, b: next++, text }); }
     else if (kind === "-") { file.del++; file.rows.push({ kind, a: old++, text }); }
     else if (kind === " ") file.rows.push({ kind, a: old++, b: next++, text });
     else file.rows.push({ kind: "", text: line });
+    file.endOld = old; file.endNew = next;
   }
   for (const f of files) {
     if (f.rows.length > MAX_ROWS) f.rows = [...f.rows.slice(0, MAX_ROWS), { kind: "", text: `… ${f.rows.length - MAX_ROWS} more lines not shown` }];
+    else if (f.end && f.status !== "A" && f.status !== "D") f.rows.push({ kind: "@", text: "", gi: f.rows.length, end: true, gap: { from: f.endNew, to: Infinity, shift: f.endOld - f.endNew } });
+    f.base = f.rows;
     if (!f.rows.length) f.rows = [{ kind: "", text: f.binary ? "Binary file changed" : f.status === "R" ? `Renamed from ${f.from}` : "No text changes" }];
     f.split = toSplit(f.rows);
   }
@@ -185,19 +220,70 @@ function toSplit(rows) {
     else if (r.kind === "+") adds.push({ n: r.b, kind: "+", text: r.text });
     else {
       flush();
-      out.push(r.kind === " " ? { left: { n: r.a, kind: " ", text: r.text }, right: { n: r.b, kind: " ", text: r.text } } : r);
+      out.push(r.kind === " " ? { left: { n: r.a, kind: " ", text: r.text, ctx: r.ctx }, right: { n: r.b, kind: " ", text: r.text, ctx: r.ctx } } : r);
     }
   }
   flush();
   return out;
 }
 
+const toLines = (text) => (text ?? "").replace(/\r/g, "").replace(/\n$/, "").split("\n");
+// Unchanged lines in a gap, as many as the file has: the last gap runs to its end.
+const gapSize = (gap, lines) => Math.max(0, lines ? Math.min(gap.to, lines.length) - gap.from + 1 : gap.to === Infinity ? Infinity : gap.to - gap.from + 1);
+
+// The file's rows with each opened gap's unchanged lines put back, from its text at the PR's head. Those
+// lines are outside the diff, so GitHub takes no comments on them (`ctx`).
+export function expand(file, lines) {
+  const rows = [];
+  for (const r of file.base) {
+    if (r.end && lines && gapSize(r.gap, lines) <= 0) continue;
+    rows.push(r);
+    if (!r.gap || !file.open?.has(r.gi) || !lines) continue;
+    for (let n = r.gap.from; n <= Math.min(r.gap.to, lines.length); n++) {
+      const body = untab(lines[n - 1]) || " ";
+      rows.push({ kind: " ", a: n + r.gap.shift, b: n, text: body.length > 4000 ? body.slice(0, 4000) + "… (line truncated)" : body, ctx: true });
+    }
+  }
+  file.rows = rows; file.split = toSplit(rows); file.lay = null;
+}
+
+// Local mode's git: reads take no locks and write nothing under .git, paths come unquoted.
+const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"];
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const MAX_UNTRACKED = 300;
+const SCOPES = { work: "Uncommitted", branch: "Whole branch" };
+
+// A file's diff in one number: a tick on it holds until the diff changes, as GitHub's Viewed does.
+export function fingerprint(file) {
+  let h = 5381;
+  for (const r of file.base ?? file.rows) if (!r.gap) for (const ch of r.kind + r.text + "\n") h = (h * 33 + ch.charCodeAt(0)) | 0;
+  return String(h >>> 0);
+}
+
+// The notes as one message for the agent: each with its file, line and the code it's about.
+export function notesMessage(notes, intro, scope) {
+  const parts = notes.map((n, k) => {
+    const where = `${n.path}:${n.line}${n.side === "LEFT" ? " (old side)" : ""}`;
+    const code = n.code?.trim() ? `\n   \`${n.code.trim()}\`` : "";
+    return `${k + 1}. ${where}${code}\n   ${n.body.replace(/\n/g, "\n   ")}`;
+  });
+  return [intro.trim(), `Notes on my ${scope}:`, ...parts].filter(Boolean).join("\n\n");
+}
+
+const localLoad = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
+const localSave = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
+
+// ⌘C, ⌘F and ⌘G are Herdr's own keys for the terminal; bound in the diff's key context, they win there.
+const KEY_CONTEXT = "GithubPrDiff";
+const DIFF_KEYS = [["cmd-c", "copy"], ["cmd-f", "find"], ["cmd-g", "find-next"], ["cmd-shift-g", "find-prev"]]
+  .map(([keystroke, a]) => ({ keystroke, action: `github-prs-diff.${a}`, context: KEY_CONTEXT }));
+
 export default class PrDiff extends View {
   init(p, cx) {
     this.p = p ?? {};
     try { this.showFiles = localStorage.getItem("files") !== "hidden"; } catch { this.showFiles = true; }
     try { this.order = localStorage.getItem("order") === "deps" ? "deps" : "path"; } catch { this.order = "path"; }
-    this.raw = []; this.texts = null; this.sorting = false;
+    this.raw = []; this.texts = null; this.sorting = false; this.full = {};
     this.files = []; this.pick = 0; this.error = null; this.loading = false;
     try { this.splitView = localStorage.getItem("view") !== "unified"; } catch { this.splitView = true; }
     // Text selection is drawn here, not by GPUI: rows in a virtual list can't hold one. Lines wrap at a
@@ -208,9 +294,17 @@ export default class PrDiff extends View {
     try { this.splitAt = clampSplit(Number(localStorage.getItem("split-at")) || 0.5); } catch { this.splitAt = 0.5; }
     this.scroll = VirtualListScrollHandle.new(); this.keys = cx.focus_handle();
     this.pr = null; this.pending = null; this.threads = []; this.viewed = new Set(); this.opened = new Set(); this.ver = 0; this.target = null; this.reviewOpen = false; this.confirm = null; this.posting = null;
-    this.note = TextareaState.new({ placeholder: "Leave a comment (⌘↩ adds the draft, Esc cancels)", rows: 4 });
-    this.note.on("submit", (e, cx) => { if (e.secondary) this.addDraft(cx); });
-    this.summary = TextareaState.new({ placeholder: "Review summary (optional when you have draft comments)", rows: 3 });
+    cx.bind_keys(DIFF_KEYS);
+    this.finding = false; this.hits = []; this.hitAt = -1;
+    this.local = this.p.local ?? null;
+    this.scope = localStorage.getItem("local-scope") === "branch" ? "branch" : "work";
+    this.notes = []; this.root = null; this.baseLabel = null; this.commits = 0;
+    this.findInput = InputState.new({ placeholder: `Find in ${this.local ? "these changes" : "this PR"}  (Enter next, ⇧Enter previous, Esc closes)` });
+    this.findInput.on("change", (_e, cx) => this.search(cx));
+    this.findInput.on("submit", (e, cx) => this.findStep(e.shift ? -1 : 1, cx));
+    this.note = TextareaState.new({ placeholder: this.p.local ? "A note for your agent (⌘↩ adds it, Esc cancels)" : "Leave a comment (⌘↩ adds the draft, Esc cancels)", rows: 4 });
+    this.note.on("submit", (e, cx) => { if (e.secondary) this.target?.edit ? this.saveEdit(cx) : this.addDraft(cx); });
+    this.summary = TextareaState.new({ placeholder: this.p.local ? "A message before your notes (optional)" : "Review summary (optional when you have draft comments)", rows: 3 });
     this.load(cx);
   }
 
@@ -245,6 +339,7 @@ export default class PrDiff extends View {
   }
 
   addDraft(cx) {
+    if (this.local) return this.addNote(cx);
     const body = this.note.value().trim(), at = this.target;
     if (!body || !at || !this.pr) return;
     this.post("Draft comment", cx, async () => {
@@ -279,7 +374,29 @@ export default class PrDiff extends View {
     });
   }
 
+  // Your own comment, draft or posted, into the comment box under its thread.
+  startEdit(th, c) {
+    this.setTarget({ edit: c.id, reply: th.id, path: th.path, line: th.line, side: th.side });
+    this.note.set_value(c.body);
+  }
+
+  saveEdit(cx) {
+    const body = this.note.value().trim(), at = this.target;
+    if (!body || !at?.edit) return;
+    if (this.local) {
+      const n = this.notes.find((x) => x.id === at.edit);
+      if (n) n.body = body;
+      this.saveNotes(); this.note.set_value(""); this.setTarget(null); cx.notify(); return;
+    }
+    this.post("Edit", cx, async () => {
+      await gql(`mutation($id:ID!,$b:String!){ updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id, body:$b}){ clientMutationId } }`, { id: at.edit, b: body });
+      this.note.set_value(""); this.setTarget(null);
+      return "Comment updated";
+    });
+  }
+
   deleteDraft(c, cx) {
+    if (this.local) { this.notes = this.notes.filter((n) => n.id !== c.id); this.saveNotes(); cx.notify(); return; }
     this.post("Delete draft", cx, async () => {
       await gql(`mutation($id:ID!){ deletePullRequestReviewComment(input:{id:$id}){ clientMutationId } }`, { id: c.id });
       return "Draft deleted";
@@ -304,6 +421,7 @@ export default class PrDiff extends View {
 
 
   load(cx) {
+    if (this.local) return this.loadLocal(cx);
     const { repo, number } = this.p;
     if (!repo || !number) { this.error = "No pull request given"; return; }
     this.loading = true; cx.notify();
@@ -314,7 +432,7 @@ export default class PrDiff extends View {
           this.loadPending().catch(() => {}), // drafts are extra; the diff still shows without them
         ]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-        this.raw = parse(r.stdout); this.texts = null;
+        this.raw = parse(r.stdout); this.texts = null; this.full = {};
         await this.sortFiles(cx);
         this.error = this.raw.length ? null : "This pull request has no changes";
       } catch (e) { this.error = String(e.message ?? e); }
@@ -322,8 +440,162 @@ export default class PrDiff extends View {
     });
   }
 
+  // A file's lines at the PR's head, once fetched (dependency order fetches them all).
+  lines(path) {
+    if (!this.full[path] && this.texts?.[path] != null) this.full[path] = toLines(this.texts[path]);
+    return this.full[path];
+  }
+
+  // Shows or hides a gap's unchanged lines; the first one opened in a file fetches its text.
+  toggleGap(file, r, cx) {
+    file.open ??= new Set();
+    if (file.open.has(r.gi)) file.open.delete(r.gi); else file.open.add(r.gi);
+    if (this.lines(file.path)) return this.expanded(file, cx);
+    this.gapLoading = file.path; cx.notify();
+    cx.spawn(async (cx) => {
+      try { this.full[file.path] = toLines((await this.loadTexts([file]))[file.path]); }
+      catch (e) { file.open.delete(r.gi); notify({ title: "Couldn't load the file", body: String(e.message ?? e), level: "error" }); }
+      finally { this.gapLoading = null; this.expanded(file, cx); }
+    });
+  }
+
+  expanded(file, cx) {
+    expand(file, this.lines(file.path));
+    this.sel = null;
+    if (this.finding) { this.hits = findHits(this.files, this.splitView, this.findInput.value()); this.hitAt = Math.min(this.hitAt, this.hits.length - 1); }
+    cx.notify();
+  }
+
+  // Local mode: `git diff` from HEAD (uncommitted) or from where the branch left the default branch, to the
+  // working tree, plus untracked files as new ones.
+  loadLocal(cx) {
+    const { cwd, on } = this.local;
+    this.loading = true; cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on, timeout: 20000 });
+        if (top.code !== 0) throw new Error(`${cwd} is not in a git repository`);
+        const root = top.stdout.trim(), git = (args) => exec("git", [...GIT_READ, ...args], { cwd: root, on, timeout: 120000 });
+        const ok = async (args) => { const r = await git(args); return r.code === 0 ? r.stdout.trim() : null; };
+        const head = await ok(["rev-parse", "--verify", "-q", "HEAD"]);
+        let base = head ? "HEAD" : EMPTY_TREE, label = null, commits = 0;
+        if (this.scope === "branch" && head) {
+          const def = await ok(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+          for (const ref of [def, "origin/main", "origin/master", "main", "master"].filter(Boolean)) {
+            const mb = await ok(["merge-base", "HEAD", ref]);
+            if (mb) { base = mb; label = ref; commits = Number(await ok(["rev-list", "--count", `${mb}..HEAD`])) || 0; break; }
+          }
+          if (!label) throw new Error("No main or master branch to compare with. Use Uncommitted.");
+        }
+        const d = await git(["diff", base, "-M", "--no-ext-diff", "--no-textconv", "--no-color"]);
+        if (d.code !== 0) throw new Error((d.stderr || d.stdout).trim());
+        let text = d.stdout;
+        const fresh = (await ok(["ls-files", "--others", "--exclude-standard", "-z"]) ?? "").split("\0").filter(Boolean);
+        for (const path of fresh.slice(0, MAX_UNTRACKED)) {
+          const r = await git(["diff", "--no-index", "--no-color", "--", "/dev/null", path]); // exits 1 when they differ
+          if (r.stdout) text += (text && !text.endsWith("\n") ? "\n" : "") + r.stdout;
+        }
+        this.root = root; this.baseLabel = label; this.commits = commits; this.untrackedLeft = Math.max(0, fresh.length - MAX_UNTRACKED);
+        this.raw = parse(text); this.texts = null; this.full = {};
+        this.loadNotes(); this.loadAgents(cx);
+        const ticks = localLoad("local-viewed", {})[this.localKey()] ?? {};
+        this.viewed = new Set(this.raw.filter((f) => ticks[f.path] === fingerprint(f)).map((f) => f.path));
+        await this.sortFiles(cx);
+        this.error = this.raw.length ? null : this.scope === "work" ? "No uncommitted changes" : `Nothing changed since ${label}`;
+      } catch (e) { this.error = String(e.message ?? e); }
+      finally { this.loading = false; this.sel = null; cx.notify(); }
+    });
+  }
+
+  // Ticks and notes are kept per repo, machine and scope: the two scopes number old lines differently.
+  localKey() { return JSON.stringify([this.local?.on ?? null, this.root, this.scope]); }
+
+  setScope(scope, cx) {
+    if (scope === this.scope) return;
+    this.scope = scope; this.target = null;
+    try { localStorage.setItem("local-scope", scope); } catch {}
+    this.load(cx);
+  }
+
+  loadNotes() { this.notes = localLoad("local-notes", {})[this.localKey()] ?? []; this.showNotes(); }
+
+  saveNotes() {
+    const all = localLoad("local-notes", {});
+    if (this.notes.length) all[this.localKey()] = this.notes; else delete all[this.localKey()];
+    localSave("local-notes", all);
+    this.showNotes();
+  }
+
+  // Notes draw as one-comment threads under their lines, and list as drafts in the send panel.
+  showNotes() {
+    this.threads = this.notes.map((n) => ({ id: `n${n.id}`, path: n.path, line: n.line, side: n.side, resolved: false,
+      comments: [{ id: n.id, body: n.body, createdAt: n.at, state: "PENDING", author: { login: "you" } }] }));
+    this.pending = this.notes.length ? { id: null, comments: this.notes.map((n) => ({ ...n, thread: `n${n.id}` })) } : null;
+    this.ver++;
+  }
+
+  addNote(cx) {
+    const body = this.note.value().trim(), at = this.target;
+    if (!body || !at) return;
+    const file = this.files.find((f) => f.path === at.path);
+    const row = file?.rows.find((r) => at.side === "LEFT" ? r.a === at.line && r.kind !== "+" : r.b === at.line && r.kind !== "-");
+    this.notes.push({ id: `${Date.now()}-${this.notes.length}`, path: at.path, line: at.line, side: at.side, body, code: row?.text ?? "", at: new Date().toISOString() });
+    this.saveNotes(); this.note.set_value(""); this.setTarget(null); cx.notify();
+  }
+
+  // The agent sessions working in this repo: terminals whose program reports a status, in the repo's folder
+  // or below it, on the repo's machine. The one you opened this from comes first, then the latest active.
+  loadAgents(cx) {
+    if (!this.root) return;
+    cx.spawn(async (cx) => {
+      const r = await hc(["ls", "--json"]).catch(() => null);
+      let list = [];
+      try { list = JSON.parse(r?.stdout ?? "{}").terminals ?? []; } catch {}
+      const on = this.local.on, seq = new Map(agents().map((a) => [a.address, a.seq]));
+      const mine = (a) => on ? a.startsWith(`${on}/`) : !a.includes("/");
+      this.agentList = list.filter((x) => x.status && x.state === "live" && mine(x.address)
+          && (x.cwd === this.root || x.cwd?.startsWith(this.root + "/")))
+        .map((x) => ({ address: x.address, label: x.name || x.where || x.address, status: x.status }))
+        .sort((a, b) => (b.address === this.local.terminal) - (a.address === this.local.terminal) || (seq.get(b.address) ?? 0) - (seq.get(a.address) ?? 0));
+      if (!this.agentList.some((a) => a.address === this.sendTo)) this.sendTo = this.agentList[0]?.address ?? null;
+      cx.notify();
+    });
+  }
+
+  // Sends the notes as one message to the picked session (hc send pastes it and presses Enter), or copies them.
+  sendNotes(cx, { copyOnly = false } = {}) {
+    if (!this.notes.length || this.posting) return;
+    const scope = this.scope === "work" ? "uncommitted changes" : `branch since ${this.baseLabel}`;
+    const text = notesMessage(this.notes, this.summary.value(), scope), to = this.agentList?.find((a) => a.address === this.sendTo);
+    if (copyOnly || !to) { cx.write_to_clipboard(text); return notify({ title: "Notes copied", body: "Paste them into your agent", level: "success", timeout: 2500 }); }
+    this.posting = "Sending"; cx.notify();
+    // hc send waits while you have unsent text in that prompt, and herdr's hc() stops after 30 s, so this runs
+    // the hc program itself and lets it wait. Past a few seconds, say what it's waiting for.
+    cx.spawn(async (cx) => {
+      await cx.sleep(3000);
+      if (this.posting !== "Sending") return;
+      this.posting = "Waiting"; cx.notify();
+      notify({ title: `${to.label} has unsent text in its prompt`, body: "The notes go in once you send or clear it there.", level: "info", timeout: 6000 });
+    });
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec(`${home()}/.local/bin/hc`, ["send", to.address, text], { timeout: 30 * 60000 })
+          .catch(() => hc(["send", to.address, text])); // no hc at that path: herdr's own, 30 s at most
+        if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim() || `hc send exited ${r.code}`);
+        this.notes = []; this.summary.set_value(""); this.reviewOpen = false; this.saveNotes();
+        notify({ title: "Notes sent", body: to.label, level: "success", timeout: 3000 });
+      } catch (e) { notify({ title: "Couldn't send the notes", body: String(e.message ?? e), level: "error" }); }
+      finally { this.posting = null; cx.notify(); }
+    });
+  }
+
   // Ticks or unticks a file as viewed on GitHub; the tick shows at once and comes back off if GitHub refuses.
   toggleViewed(path, cx) {
+    if (this.local) {
+      const all = localLoad("local-viewed", {}), ticks = all[this.localKey()] ??= {}, file = this.raw.find((f) => f.path === path);
+      if (this.viewed.has(path)) { this.viewed.delete(path); delete ticks[path]; } else if (file) { this.viewed.add(path); ticks[path] = fingerprint(file); }
+      localSave("local-viewed", all); cx.notify(); return;
+    }
     if (!this.pr) return;
     const on = !this.viewed.has(path);
     on ? this.viewed.add(path) : this.viewed.delete(path);
@@ -341,7 +613,7 @@ export default class PrDiff extends View {
 
   // Puts the files in the chosen order and keeps the picked one. Dependency order reads the files' text once per load.
   async sortFiles(cx) {
-    if (this.order === "deps" && !this.texts && this.pr?.head) {
+    if (this.order === "deps" && !this.texts && (this.pr?.head || this.local)) {
       this.sorting = true; cx.notify();
       this.texts = await this.loadTexts().catch(() => ({})); // unreadable text just means fewer known imports
       this.sorting = false;
@@ -350,12 +622,17 @@ export default class PrDiff extends View {
     this.files = this.order === "deps" && this.texts ? buildOrder(this.raw, this.texts) : this.raw;
     this.pick = Math.max(0, this.files.findIndex((f) => f.path === path));
     this.sel = null; cx.notify();
+    if (this.finding) this.search(cx); // new rows or order: the matches change with them
   }
 
   // Each changed file's text at the PR's head, 50 files per GraphQL query.
-  async loadTexts() {
+  async loadTexts(files = this.raw.filter((f) => f.status !== "D" && !f.binary)) {
+    if (this.local) { // the working tree is the new side in both scopes
+      const texts = {};
+      for (const f of files) texts[f.path] = (await readTextFile(`${this.root}/${f.path}`, { on: this.local.on }).catch(() => null)) ?? "";
+      return texts;
+    }
     const [o, r] = this.p.repo.split("/"), texts = {};
-    const files = this.raw.filter((f) => f.status !== "D" && !f.binary);
     for (let i = 0; i < files.length; i += 50) {
       const part = files.slice(i, i + 50), vars = { o, r };
       part.forEach((f, k) => { vars[`e${k}`] = `${this.pr.head}:${f.path}`; });
@@ -426,16 +703,18 @@ export default class PrDiff extends View {
       out.push({ type: "head", c });
       for (const text of wrap(c.body, cols)) out.push({ type: "body", text });
     });
-    if (this.target?.reply !== th.id) out.push({ type: "reply" });
+    if (!this.local && this.target?.reply !== th.id) out.push({ type: "reply" });
     return out;
   }
+
+  mine(c) { return !!this.local || (!!this.pr && c.author?.login === this.pr.me); }
 
   setTarget(target) { this.target = target; this.ver++; if (target) this.note.focus(); }
 
   // Pointer → { side, row, off }. Event positions are window px; rows and scroll are in written px.
   hit(e, file) {
     const lay = this.layout(file), zoom = settings().zoom ?? 1;
-    const x = e.local_position.x / zoom, y = e.local_position.y / zoom + this.scroll.offset().y;
+    const x = e.local_position.x / zoom, y = e.local_position.y / zoom + this.scroll.offset().y; // offset() is already in written px
     let lo = 0, hi = lay.tops.length - 1;
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (lay.tops[m] <= y) lo = m; else hi = m - 1; }
     const it = lay.items[lo], half = this.leftW();
@@ -481,10 +760,19 @@ export default class PrDiff extends View {
   }
 
   // Press in the code starts a selection (2 clicks: word, 3: line); press on the line numbers picks the line to comment on.
+  // The pointer against the diff: a press can come without local_position, so it is also taken from the
+  // window position and the bounds the last move reported.
+  pointer(e) {
+    if (e.local_position) return e.local_position;
+    const b = this.box;
+    return b && e.position ? { x: e.position.x - b.x, y: e.position.y - b.y } : null;
+  }
+
   press(e, cx) {
-    const file = this.files[this.pick];
-    if (!file || !e.local_position) return;
-    const h = this.hit(e, file);
+    const file = this.files[this.pick], lp = this.pointer(e);
+    this.pressed = true;
+    if (!file || !lp) return;
+    const h = this.hit({ local_position: lp }, file);
     this.downInText = h.inText || !!h.item;
     if (h.item) return this.boxClick(h, cx);
     if (!h.inText) return;
@@ -499,6 +787,21 @@ export default class PrDiff extends View {
     else { this.sel = { side: h.side, a: { row: h.row, off: h.off }, b: { row: h.row, off: h.off } }; this.dragging = true; }
     cx.notify();
   }
+
+  // Every move over the window: where the pointer is (for clicks), and a drag that began in the text.
+  moved(e, cx) {
+    if (e.bounds) this.box = e.bounds;
+    if (e.pressed_button !== "left") { this.hover = e.local_position; this.pressed = false; return; }
+    if (!this.pressed && !this.dragging && this.hover) {
+      // A press the diff didn't get (rows can keep it): start where the pointer was when the button went down.
+      this.pressed = true;
+      const file = this.files[this.pick], h = file && this.inDiff(this.hover) ? this.hit({ local_position: this.hover }, file) : null;
+      if (h?.inText && !h.item) { this.keys.focus(); this.sel = { side: h.side, a: { row: h.row, off: h.off }, b: { row: h.row, off: h.off } }; this.dragging = true; }
+    }
+    this.drag(e, cx);
+  }
+
+  inDiff(p) { return !!p && !!this.box && p.x >= 0 && p.y >= 0 && p.x <= this.box.width && p.y <= this.box.height; }
 
   drag(e, cx) {
     if (!this.dragging) return;
@@ -533,6 +836,8 @@ export default class PrDiff extends View {
 
   // The comment box's buttons for now, right to left.
   composeBtns() {
+    if (this.target?.edit) return EDIT_BTNS;
+    if (this.local) return COMPOSE_BTNS.filter(([id]) => id !== "now" && (id !== "side" || !!this.target?.other));
     return COMPOSE_BTNS.filter(([id]) => (id !== "side" || !!this.target?.other) && (id !== "now" || !this.pending));
   }
 
@@ -545,7 +850,8 @@ export default class PrDiff extends View {
       if (!l) return;
       if (l.type === "fold") { if (this.opened.has(th.id)) this.opened.delete(th.id); else this.opened.add(th.id); this.ver++; }
       else if (l.type === "reply") this.setTarget({ reply: th.id, path: th.path, line: th.line, side: th.side });
-      else if (l.type === "head" && l.c.state === "PENDING" && h.x >= right - 8 * this.cw) return this.deleteDraft(l.c, cx);
+      else if (l.type === "head" && l.c.state === "PENDING" && h.x >= right - 6 * this.cw - 4) return this.deleteDraft(l.c, cx);
+      else if (l.type === "head" && this.mine(l.c) && h.x >= right - (l.c.state === "PENDING" ? 10 * this.cw + 12 : 4 * this.cw + 4)) this.startEdit(th, l.c);
       else return;
       cx.notify(); return;
     }
@@ -556,7 +862,8 @@ export default class PrDiff extends View {
       if (h.x >= x - width && h.x <= x) {
         if (id === "add") this.addDraft(cx);
         else if (id === "now") this.commentNow(cx);
-        else if (id === "cancel") this.setTarget(null);
+        else if (id === "save") this.saveEdit(cx);
+        else if (id === "cancel") { if (this.target.edit) this.note.set_value(""); this.setTarget(null); }
         else { const { other, ...cur } = this.target; this.setTarget({ ...other, other: cur }); }
         cx.notify(); return;
       }
@@ -583,8 +890,9 @@ export default class PrDiff extends View {
       const c = l.c, draft = c.state === "PENDING";
       return row.child(div().font_semibold().child(c.author?.login ?? "ghost"))
         .child(div().text_color(t.dim).child(ago(c.createdAt)))
-        .when(draft, (e) => e.child(div().px(4).rounded(3).border_1().border_color(t.accent).text_color(t.accent).child("Pending")))
+        .when(draft, (e) => e.child(div().px(4).rounded(3).border_1().border_color(t.accent).text_color(t.accent).child(this.local ? "Note" : "Pending")))
         .child(div().flex_1())
+        .when(this.mine(c), (e) => e.child(div().text_color(t.accent).cursor_pointer().child("Edit")))
         .when(draft, (e) => e.child(div().text_color(t.ansi1).cursor_pointer().child("Delete")));
     };
     return outer.child(box.children(it.lines.map(line)));
@@ -592,13 +900,14 @@ export default class PrDiff extends View {
 
   composeBox(it, t) {
     const at = this.target, [outer, box] = this.boxFrame(it, t, t.accent);
-    const label = (at.reply ? "Reply to this thread" : `Comment on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`)
+    const label = this.local ? (at.edit ? "Edit your note" : `Note on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side) · goes to your agent when you send`)
+      : (at.edit ? "Edit your comment" : (at.reply ? "Reply to this thread" : `Comment on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`))
       + (this.pending ? " · goes into your review in progress" : "");
     const btns = this.composeBtns().reverse().map(([id, text, width]) => {
-      const add = id === "add";
+      const add = id === "add" || id === "save";
       return div().w(width).h(BTN_H).flex_none().flex().items_center().justify_center().rounded(6).border_1().cursor_pointer()
         .border_color(add ? t.accent : t.border).bg(add ? t.accent : t.background).text_color(add ? t.background : t.foreground)
-        .child(add && this.posting === "Draft comment" ? "Adding…" : id === "now" && this.posting === "Comment" ? "Posting…" : text ?? (at.side === "LEFT" ? "New side" : "Old side"));
+        .child(id === "save" && this.posting === "Edit" ? "Saving…" : id === "add" && this.local ? "Add note" : add && this.posting === "Draft comment" ? "Adding…" : id === "now" && this.posting === "Comment" ? "Posting…" : text ?? (at.side === "LEFT" ? "New side" : "Old side"));
     });
     return outer.child(box
       .child(div().h(ROW).flex_none().text_color(t.dim).truncate().child(label))
@@ -638,11 +947,17 @@ export default class PrDiff extends View {
 
   // A clicked row's commentable line. Split rows take the new side; `other` is the old one when it differs.
   clickRow(key, cx) {
-    if (this.downInText || !key.startsWith("r")) return;
+    const handled = this.downInText; this.downInText = false; // the press already selected (or hit a box)
+    if (!key.startsWith("r")) return;
     const i = Number(key.slice(1));
     const file = this.files[this.pick];
-    const r = (this.splitView ? file?.split : file?.rows)?.[i];
-    if (!r) return;
+    const r0 = (this.splitView ? file?.split : file?.rows)?.[i];
+    if (r0?.gap && gapSize(r0.gap, this.lines(file.path)) !== 0) return this.toggleGap(file, r0, cx);
+    // Only a click on the line numbers opens the comment box; a click in the code is for selecting.
+    const h = file && this.inDiff(this.hover) ? this.hit({ local_position: this.hover }, file) : null;
+    if (!h || h.inText) { if (!handled) this.textClick(h, cx); return; }
+    const r = r0;
+    if (!r || r.ctx || r.right?.ctx) return;
     const at = (x, side) => x && { path: file.path, line: x.n, side };
     let target = null;
     if (this.splitView) {
@@ -654,10 +969,39 @@ export default class PrDiff extends View {
     this.setTarget(target); cx.notify();
   }
 
-  diffRow({ kind, a, b, text }, t, i) {
-    if (kind === "@") return div().w_full().px(12).h(ROW).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
+  // A click in the code that the press didn't handle: a plain click clears the selection, a second and
+  // third quick one on the same line pick the word and the line.
+  textClick(h, cx) {
+    if (!h || h.item) return;
+    const now = Date.now(), again = this.lastClick && now - this.lastClick.t < 450 && this.lastClick.row === h.row && this.lastClick.side === h.side;
+    const n = again ? Math.min(3, this.lastClick.n + 1) : 1;
+    this.lastClick = { t: now, row: h.row, side: h.side, n };
+    if (this.range() && n === 1) return; // the end of a drag that selected something
+    const file = this.files[this.pick], text = sideText((this.splitView ? file.split : file.rows)[h.row], h.side) ?? "";
+    let a = Math.min(h.off, text.length), b = a;
+    if (n === 2) { while (a > 0 && /\w/.test(text[a - 1])) a--; while (b < text.length && /\w/.test(text[b])) b++; }
+    else if (n === 3) { a = 0; b = text.length; }
+    this.sel = n === 1 ? null : { side: h.side, a: { row: h.row, off: a }, b: { row: h.row, off: b } };
+    this.keys.focus(); cx.notify();
+  }
+
+  // A hunk header, which shows or hides the unchanged lines above it; the last one is the rest of the file.
+  gapRow(r, t) {
+    const path = this.files[this.pick]?.path, n = gapSize(r.gap, this.lines(path)), open = this.files[this.pick]?.open?.has(r.gi);
+    const row = div().w_full().px(12).h(ROW).flex_none().truncate().bg(t.raised).text_color(t.dim);
+    if (n === 0) return row.child(r.text);
+    const label = this.gapLoading === path && open ? "Loading…"
+      : open ? `▴ Hide ${n} unchanged line${n === 1 ? "" : "s"}`
+      : n === Infinity ? "▾ Show the rest of the file" : `▾ Show ${n} unchanged line${n === 1 ? "" : "s"}${r.end ? " below" : ""}`;
+    return row.cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .child(h_flex().gap(12).child(div().text_color(t.accent).child(label)).child(r.text));
+  }
+
+  diffRow(r, t, i) {
+    const { kind, a, b, text } = r;
+    if (kind === "@") return r.gap ? this.gapRow(r, t) : div().w_full().px(12).h(ROW).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
     const num = (n) => h_flex().w(38).h(ROW).flex_none().justify_end().text_color(t.dim).child(n === undefined ? "" : String(n));
-    const row = kind === "+" || kind === "-" || kind === " "
+    const row = (kind === "+" || kind === "-" || kind === " ") && !r.ctx
       ? this.line(kind === "-" ? "LEFT" : "RIGHT", kind === "-" ? a : b, t) : h_flex();
     const cols = this.layout(this.files[this.pick]).cols;
     return row.w_full().flex_none().items_start().gap(8)
@@ -672,7 +1016,7 @@ export default class PrDiff extends View {
     const lay = this.layout(this.files[this.pick]), leftW = this.leftW();
     const half = (side, edge) => {
       const cols = edge ? lay.cols : lay.colsR;
-      const el = (side ? this.line(edge ? "LEFT" : "RIGHT", side.n, t) : h_flex())
+      const el = (side && !side.ctx ? this.line(edge ? "LEFT" : "RIGHT", side.n, t) : h_flex())
         .when(edge, (e) => e.w(leftW).flex_none()).when(!edge, (e) => e.flex_1()).min_w(0).min_h(ROW).items_start().gap(8).when(edge, (e) => e.border_r(1).border_color(t.border));
       if (!side) return el.bg(t.raised + "80");
       return el.when(side.kind === "+", (e) => e.bg(t.ansi2 + "18")).when(side.kind === "-", (e) => e.bg(t.ansi1 + "18"))
@@ -686,12 +1030,33 @@ export default class PrDiff extends View {
 
   reviewPanel(t) {
     const drafts = this.pending?.comments ?? [];
+    if (this.local) {
+      const list = this.agentList ?? [], folder = (this.root ?? "").split("/").pop();
+      const pickers = list.map((a) => div().id(`rv-to-${a.address}`).h(26).px(8).flex().items_center().gap(5).rounded(6).text_size(11.5).cursor_pointer()
+        .border_1().border_color(a.address === this.sendTo ? t.accent : t.border).bg(a.address === this.sendTo ? t.selected : t.background)
+        .hover((s) => s.bg(t.hover)).on_click((_e, cx) => { this.sendTo = a.address; cx.notify(); })
+        .child(div().text_color(a.address === this.sendTo ? t.accent : t.dim).child(a.address === this.sendTo ? "●" : "○"))
+        .child(`${a.label} · ${a.status}`));
+      return this.reviewFrame(t, drafts, !this.agentList ? "Looking for the agent working in this repo…"
+          : list.length ? `Send to the agent working in ${folder}${list.length > 1 ? " (pick one)" : ""}. It gets all ${drafts.length} as one message.`
+          : `No agent is running in ${folder}. Copy the notes and paste them yourself.`,
+        [...pickers, div().flex_1(),
+          this.button("rv-copy", "Copy", t, (cx) => this.sendNotes(cx, { copyOnly: true })),
+          ...(this.sendTo ? [this.button("rv-send", this.posting === "Sending" ? "Sending…" : this.posting === "Waiting" ? "Waiting for your draft…" : "Send to agent", t, (cx) => this.sendNotes(cx), { solid: true })] : [])]);
+    }
+    return this.reviewFrame(t, drafts, null, null);
+  }
+
+  // The review panel's frame: drafts you can click to, the summary box, then the buttons.
+  reviewFrame(t, drafts, intro, buttons) {
     const submit = (event) => this.button(`rv-${event}`, this.confirm === event ? `Post ${EVENTS[event]}?` : EVENTS[event], t, (cx) => this.submit(event, cx),
       { solid: event === "COMMENT" });
     return v_flex().flex_none().max_h(320).p(10).gap(6).border_t(1).border_color(t.border).bg(t.raised)
-      .child(div().text_size(11.5).text_color(t.dim).child(drafts.length
+      .child(div().text_size(11.5).text_color(t.dim).child(!drafts.length
+        ? `No ${this.local ? "notes" : "draft comments"}. Click a line number in the diff to add one.`
+        : intro ?? (drafts.length
         ? `Finish your review: ${drafts.length === 1 ? "1 draft comment goes" : `${drafts.length} draft comments go`} out with it. Pick how to post it.`
-        : "No draft comments. Click a line in the diff to add one."))
+        : "")))
       .child(v_flex().id("rv-drafts").max_h(110).overflow_y_scroll().gap(2).children(drafts.map((c) =>
         h_flex().id(`rv-draft-${c.id}`).gap(6).items_center().text_size(11.5).px(4).rounded(5).cursor_pointer()
           .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.showDraft(c, cx))
@@ -702,8 +1067,8 @@ export default class PrDiff extends View {
         .child(Textarea.new(this.summary).size_full().text_size(12.5)))
       .child(h_flex().gap(6).justify_end()
         .when(!!this.posting, (e) => e.child(div().text_size(11.5).text_color(t.dim).child(`${this.posting}…`)))
-        .child(submit("COMMENT"))
-        .when(!this.pr?.mine, (e) => e.child(submit("REQUEST_CHANGES")).child(submit("APPROVE"))));
+        .when(!!buttons, (e) => e.children(buttons ?? []))
+        .when(!buttons, (e) => e.child(submit("COMMENT")).when(!this.pr?.mine, (e) => e.child(submit("REQUEST_CHANGES")).child(submit("APPROVE")))));
   }
 
   // Shows a draft's thread in the diff: picks its file and scrolls its comment box to the middle.
@@ -719,9 +1084,41 @@ export default class PrDiff extends View {
     cx.notify();
   }
 
+  // Find: matches across every file of the PR; the current one is shown as a selection, centred.
+  openFind(cx) { this.finding = true; this.findInput.focus(); this.search(cx); }
+  closeFind(cx) { this.finding = false; this.hits = []; this.hitAt = -1; this.sel = null; this.keys.focus(); cx.notify(); }
+
+  search(cx) {
+    const q = this.finding ? this.findInput.value() : "";
+    this.hits = findHits(this.files, this.splitView, q);
+    // Start at the open file, so a search doesn't jump away from what you're reading.
+    const order = new Map(this.files.map((f, i) => [f.path, i]));
+    this.hitAt = this.hits.length ? Math.max(0, this.hits.findIndex((h) => order.get(h.path) >= this.pick)) : -1;
+    if (this.hitAt >= 0) this.showHit(q.length, cx); else { this.sel = null; cx.notify(); }
+  }
+
+  findStep(by, cx) {
+    if (!this.hits.length) return;
+    this.hitAt = (this.hitAt + by + this.hits.length) % this.hits.length;
+    this.showHit(this.findInput.value().length, cx);
+  }
+
+  showHit(len, cx) {
+    const h = this.hits[this.hitAt], i = this.files.findIndex((f) => f.path === h.path);
+    if (i < 0) return;
+    this.pick = i;
+    this.sel = { side: h.side, a: { row: h.row, off: h.off }, b: { row: h.row, off: h.off + len } };
+    if (this.diffW) {
+      const k = this.layout(this.files[i]).items.findIndex((it) => it.kind === "row" && it.i === h.row);
+      if (k >= 0) this.scroll.scroll_to_item(k, "center");
+    }
+    cx.notify();
+  }
+
   setView(split, cx) {
     this.splitView = split; this.sel = null;
     try { localStorage.setItem("view", split ? "split" : "unified"); } catch {}
+    if (this.finding) this.search(cx);
     cx.notify();
   }
 
@@ -730,7 +1127,25 @@ export default class PrDiff extends View {
     const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
     const step = (d) => (cx) => { if (!this.files.length) return; this.pick = (this.pick + d + this.files.length) % this.files.length; this.sel = null; cx.notify(); };
 
-    const header = h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border)
+    const lo = this.local, seg = (id, on, label, onClick) => div().id(id).h(22).px(10).flex().items_center().rounded(5).text_size(11)
+      .cursor_pointer().bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.dim).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => onClick(cx)).child(label);
+    const localHeader = lo && h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border)
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().font_semibold().text_size(12.5).truncate().child(`Local changes · ${lo.branch ?? "no branch"}`))
+        .child(h_flex().gap(6).text_size(11).text_color(t.dim)
+          .child(`${(this.root ?? lo.cwd ?? "").split("/").pop()} · ${this.files.length} files · ${this.viewed.size} viewed`
+            + (this.scope === "branch" && this.baseLabel ? ` · ${this.commits} commit${this.commits === 1 ? "" : "s"} since ${this.baseLabel}` : "")
+            + (this.untrackedLeft ? ` · ${this.untrackedLeft} new files not shown` : ""))
+          .child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`))))
+      .child(h_flex().flex_none().p(2).gap(2).rounded(7).bg(t.raised).border_1().border_color(t.border)
+        .children(Object.entries(SCOPES).map(([k, label]) => seg(`lc-scope-${k}`, this.scope === k, label, (cx) => this.setScope(k, cx)))))
+      .child(this.button("pr-review", drafts ? `Send to agent (${drafts})` : "Notes", t,
+        (cx) => { this.reviewOpen = !this.reviewOpen; if (this.reviewOpen) this.loadAgents(cx); cx.notify(); }, { solid: drafts > 0 }))
+      .child(this.button("pr-refresh", this.loading ? "Loading…" : "Refresh", t, (cx) => this.load(cx)))
+      .child(this.button("pr-hide", "Hide  ⌘`", t, () => showFull(false)));
+
+    const header = localHeader || h_flex().flex_none().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border)
       .child(v_flex().flex_1().min_w(0)
         .child(div().font_semibold().text_size(12.5).truncate().child(p.title ?? "Pull request"))
         .child(h_flex().gap(6).text_size(11).text_color(t.dim)
@@ -804,14 +1219,13 @@ export default class PrDiff extends View {
       .on_size_change((s, cx) => { const w = s.width / zoom; if (Math.abs(w - this.diffW) > 0.5) { this.diffW = w; cx.notify(); } })
       .track_focus(this.keys)
       .on_key_down((e, cx) => {
-        if (e.keystroke === "cmd-c" && this.range()) { this.copy(cx); cx.stop_propagation(); }
-        else if (e.keystroke === "escape" && this.target) { this.setTarget(null); cx.notify(); cx.stop_propagation(); }
+        if (e.keystroke === "escape" && this.target) { if (this.target.edit) this.note.set_value(""); this.setTarget(null); cx.notify(); cx.stop_propagation(); }
         else if (e.keystroke === "escape" && this.sel) { this.sel = null; cx.notify(); cx.stop_propagation(); }
       })
       .on_mouse_down("left", (e, cx) => this.press(e, cx))
-      .on_window_mouse_move((e, cx) => this.resizing ? this.resize(e, cx) : this.drag(e, cx))
+      .on_window_mouse_move((e, cx) => this.resizing ? this.resize(e, cx) : this.moved(e, cx))
       .on_window_mouse_up("left", () => {
-        this.dragging = false;
+        this.dragging = false; this.pressed = false;
         if (this.resizing) { this.resizing = false; try { localStorage.setItem("split-at", String(this.splitAt)); } catch {} }
       })
       // Measures one character of the code font, so wrapping and the pointer agree with what's drawn.
@@ -847,19 +1261,36 @@ export default class PrDiff extends View {
       // The drafts list (the review panel) from where you read, not only the header's Finish review.
       .when(drafts > 0, (e) => e.child(this.button("pr-drafts", this.reviewOpen ? "Hide drafts" : `Drafts (${drafts})`, t,
         (cx) => { this.reviewOpen = !this.reviewOpen; this.confirm = null; cx.notify(); })))
-      .when(!!file && !!this.pr, (e) => e.child(this.button("pr-viewed", this.viewed.has(file.path) ? "✓ Viewed" : "Viewed", t,
+      .when(!!file && !!(this.pr || this.local), (e) => e.child(this.button("pr-viewed", this.viewed.has(file.path) ? "✓ Viewed" : "Viewed", t,
         (cx) => this.toggleViewed(file.path, cx))))
+      .child(this.button("pr-find", "Find  ⌘F", t, (cx) => this.finding ? this.closeFind(cx) : this.openFind(cx), { solid: this.finding }))
       .child(this.button("pr-view", split ? "Unified" : "Split", t, (cx) => this.setView(!split, cx)))
       .child(this.button("pr-prev", "↑", t, step(-1)))
       .child(this.button("pr-next", "↓", t, step(1)));
 
     const body = this.error || (this.loading && !this.files.length)
-      ? div().flex_1().p(16).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? "Loading diff…")
+      ? div().flex_1().p(16).text_color(this.error && !/^No |^Nothing /.test(this.error) ? t.ansi1 : t.dim).child(this.error ?? "Loading diff…")
       : v_flex().flex_1().min_h(0).child(bar)
+        .when(this.finding, (e) => e.child(h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+          .on_key_down((ev, cx) => {
+            if (ev.keystroke === "escape") { this.closeFind(cx); cx.stop_propagation(); }
+          })
+          .child(div().id("pr-find-box").flex_1().min_w(0).h(26).px(8).flex().items_center().rounded(6).border_1().border_color(t.accent)
+            .cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .child(Input.new(this.findInput).h_full().text_size(12).text_color(t.foreground)))
+          .child(div().flex_none().text_size(11.5).text_color(this.findInput.value() && !this.hits.length ? t.ansi1 : t.dim)
+            .child(!this.findInput.value() ? "" : this.hits.length ? `${this.hitAt + 1} of ${this.hits.length}${this.hits.length >= MAX_HITS ? "+" : ""}` : "No matches"))
+          .child(this.button("pr-find-prev", "↑", t, (cx) => this.findStep(-1, cx)))
+          .child(this.button("pr-find-next", "↓", t, (cx) => this.findStep(1, cx)))
+          .child(this.button("pr-find-close", "×", t, (cx) => this.closeFind(cx)))))
         .child(h_flex().flex_1().min_h(0).when(this.showFiles, (e) => e.child(fileList).child(edge)).child(diff))
         .when(this.reviewOpen, (e) => e.child(this.reviewPanel(t)));
 
-    return v_flex().id("github-pr-diff").size_full().min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
+    return v_flex().id("github-pr-diff").key_context(KEY_CONTEXT).size_full()
+      .on_action("github-prs-diff.copy", (_e, cx) => this.copy(cx))
+      .on_action("github-prs-diff.find", (_e, cx) => this.openFind(cx))
+      .on_action("github-prs-diff.find-next", (_e, cx) => this.findStep(1, cx))
+      .on_action("github-prs-diff.find-prev", (_e, cx) => this.findStep(-1, cx)).min_h(0).bg(t.background).text_color(t.foreground).text_size(13)
       .child(header).child(body);
   }
 }

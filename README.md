@@ -2,6 +2,8 @@
 
 A mod for the [Herdr](https://herdr.dev) desktop app for reviewing pull requests without leaving Herdr. It doesn't work in the terminal (TUI) version. It lists open PRs for the repos you choose, with yours and the ones waiting on your review first. Click one to read its diff, expand it to fill the window in unified or split view, select and copy code, and read and write review comments right under the lines they're about, as on GitHub. Your comments stay drafts until you post them as one review.
 
+It also shows work that has no PR yet. Local changes opens the diff of the repo you're working in, uncommitted or the whole branch, and sends your notes to the agent working there. See [Review your changes before there's a PR](#review-your-changes-before-theres-a-pr).
+
 It also works from a second computer that has no GitHub or Jira login. If Herdr there is connected to your main machine, point the mod at that machine and it runs every `gh` and `jira` call there, with the logins you already set up. Nothing gets installed or signed in on the second computer. See [Use another computer's logins](#optional-extras).
 
 ![Split diff with a draft comment](screenshots/comment.png)
@@ -68,11 +70,23 @@ Drag across the code to select it, then press ⌘C or click Copy:
 
 ![Selected lines in the diff](screenshots/select.png)
 
+Press ⌘F to search the text of every file in the diff. Enter goes to the next match and Shift+Enter to the previous one.
+
+Click a bar between two changed parts to show the unchanged lines there, and click it again to hide them. You can't comment on those lines, because they aren't part of the PR's diff.
+
 Click a line number and a comment box opens right under that line. Add draft is the default: drafts stay on GitHub as a pending review. When you're done, the solid Finish review button at the top lists your drafts (click one to jump to its line; Drafts (N) in the bar above the diff opens the same list) and posts them all at once as Comment, Request changes or Approve, with an optional summary. Comment now posts a single comment right away instead. It only shows when you have no review in progress, because GitHub refuses single comments while one is pending. The screenshot at the top shows the comment box.
 
-Comments already on the PR show under their lines too, from everyone, with a Reply box at the end of each thread. Resolved threads fold to one line until you click them. This one is from [facebook/react#38032](https://github.com/facebook/react/pull/38032):
+Comments already on the PR show under their lines too, from everyone, with a Reply box at the end of each thread. Your own comments have an Edit link. Resolved threads fold to one line until you click them. This one is from [facebook/react#38032](https://github.com/facebook/react/pull/38032):
 
 ![A review thread under its line](screenshots/thread.png)
+
+### Review your changes before there's a PR
+
+Click Local changes in the panel. It opens the repo of the terminal you're in, which doesn't need a PR or a place in your repo list. The row appears once the panel has loaded your PRs. Pick Uncommitted, or Whole branch for everything since the branch left main, including what you haven't committed. New files show too.
+
+It works like a PR's diff, with the same file order, Viewed ticks, search and unchanged lines. Click a line number to write a note. Your notes and ticks stay on your computer.
+
+Send to agent lists the agent sessions running in that repo, with the one you came from picked first. Your notes go to it as one message, each with its file, line and code. If that agent's prompt has text you haven't sent, the notes wait until you send or clear it. Copy puts the same message on your clipboard. Sending is new, so if it fails for you, use Copy and please open an issue.
 
 ## License
 

@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
 import { exec, theme, notify, props, shared, setShared, settings, panes, spaces, focused, appHome, home, readTextFile, writeTextFile, nextCommand } from "herdr";
-import PrDiff, { openUrl, toggleFull, where } from "./diff.js";
+import PrDiff, { openUrl, toggleFull, openFull, where } from "./diff.js";
 
 const REFRESH_MS = 120000;
 const CONFIG = `${appHome()}/github-prs.json`;
@@ -311,6 +311,8 @@ export default class GithubPrs extends View {
     const cwd = pane?.cwd ?? null, branch = pane?.branch ?? null;
     // A terminal in a space on another machine: its git runs there.
     const machine = spaces().find((s) => s.tabs.some((t) => t.id === pane?.tab))?.machine ?? null;
+    // Local changes open on this folder, and send notes to this terminal (the agent you were talking to).
+    this.hereLoc = cwd && branch ? { cwd, on: machine, branch, terminal: pane?.terminal ?? null, title: pane?.name || pane?.title || null } : null;
     const key = `${machine}|${cwd}|${branch}`, at = `${machine}|${cwd}`;
     if (key === this.hereKey) return;
     this.hereKey = key;
@@ -326,13 +328,26 @@ export default class GithubPrs extends View {
     });
   }
 
+  // Opens the focused terminal's repo, uncommitted or whole branch, in the full modal.
+  localRow(t) {
+    const loc = this.hereLoc;
+    return h_flex().id("gh-local").flex_none().mx(2).mb(4).px(10).py(7).gap(8).items_center().rounded(8).cursor_pointer()
+      .border_1().border_color(t.border).hover((s) => s.bg(t.hover))
+      .on_click(() => openFull({ local: loc, title: "Local changes" }))
+      .child(div().flex_none().text_color(t.accent).child("◆"))
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().text_size(12.5).child("Local changes"))
+        .child(div().text_size(11).text_color(t.dim).truncate().child(`${loc.cwd.split("/").pop()} · ${loc.branch}`)))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child("Review"));
+  }
+
   async close() {
     if (this.full) setShared("github-prs.modal", null);
   }
 
   syncFull(cx) {
     const pr = shared("github-prs.full");
-    const key = pr?.repo ? `${pr.repo}#${pr.number}` : null;
+    const key = pr?.local ? `local:${pr.local.on}|${pr.local.cwd}|${pr.local.terminal}` : pr?.repo ? `${pr.repo}#${pr.number}` : null;
     if (key === this.fullKey) return;
     this.fullKey = key;
     this.viewer = key ? cx.new(PrDiff, { ...pr, full: true }) : null;
@@ -379,6 +394,7 @@ export default class GithubPrs extends View {
       : [
         ...errorNote,
         ...(herePrs.length ? this.group("worktree", `This worktree · ${here.branch}`, herePrs, t) : []),
+        ...(this.hereLoc && !this.query ? [this.localRow(t)] : []),
         ...(this.cfg.jira ? this.group("reviewing", "Reviewing (Jira)", reviewing, t, this.query ? [] : reviewExtra) : []),
         ...this.group("mine", "Mine", prs.filter((p) => p.author === this.me), t),
         ...this.cfg.repos.flatMap((r) => this.group(`repo:${r}`, r.split("/")[1], prs.filter((p) => p.repo === r), t)),
