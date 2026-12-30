@@ -316,7 +316,7 @@ export default class PrDiff extends View {
     // Threads on a line of the current diff. Outdated ones (no line now) stay on GitHub, as its Files tab does.
     this.threads = pr.reviewThreads.nodes.filter((th) => th.line != null && th.comments.nodes.length)
       .map((th) => ({ id: th.id, path: th.path, line: th.line, side: th.diffSide, resolved: th.isResolved, comments: th.comments.nodes }));
-    const drafts = this.threads.flatMap((th) => th.comments.filter((c) => c.state === "PENDING").map((c) => ({ ...c, path: th.path, line: th.line, thread: th.id })));
+    const drafts = this.threads.flatMap((th) => th.comments.filter((c) => c.state === "PENDING").map((c) => ({ ...c, path: th.path, line: th.line, side: th.side, thread: th.id })));
     this.pending = review ? { id: review.id, comments: drafts } : null;
     // GitHub's own "Viewed" ticks. A file that changed since you ticked it comes back unticked (DISMISSED).
     // shortcut: only the first 100 files' ticks load, page through files if PRs that big need them.
@@ -324,14 +324,21 @@ export default class PrDiff extends View {
     this.ver++;
   }
 
-  // Runs one GitHub write, shows how it went, then reloads the drafts.
-  post(label, cx, work) {
+  // Runs one GitHub write, shows how it went, then reloads the drafts. With `box`, the write is the comment box's:
+  // it closes once the new threads are in, so the diff moves once. It closes even if that reload fails: the
+  // write went through, and an open box would invite posting it twice.
+  post(label, cx, work, { box = false } = {}) {
     if (this.posting) return;
+    const at = this.target, sent = this.note.value();
     this.posting = label; cx.notify();
     cx.spawn(async (cx) => {
       try {
         const done = await work();
-        await this.loadPending();
+        try { await this.loadPending(); }
+        finally {
+          if (box && this.note.value() === sent) this.note.set_value("");
+          if (box && this.target === at) this.setTarget(null);
+        }
         if (done) notify({ title: done, body: `${this.p.repo.split("/").pop()}#${this.p.number}`, level: "success", timeout: 2500 });
       } catch (e) { notify({ title: `${label} failed`, body: String(e.message ?? e), level: "error" }); }
       finally { this.posting = null; cx.notify(); }
@@ -352,9 +359,8 @@ export default class PrDiff extends View {
       else await gql(`mutation($id:ID!,$path:String!,$line:Int!,$side:DiffSide!,$body:String!){
         addPullRequestReviewThread(input:{pullRequestReviewId:$id, path:$path, line:$line, side:$side, body:$body}){ thread{ id } } }`,
         { id, path: at.path, line: at.line, side: at.side, body });
-      this.note.set_value(""); this.setTarget(null);
       return at.reply ? "Draft reply added" : "Draft comment added";
-    });
+    }, { box: true });
   }
 
   // Posts the comment box's text at once, as GitHub's "Add single comment" does. REST, because GraphQL puts a new
@@ -369,9 +375,8 @@ export default class PrDiff extends View {
         : ["api", "-X", "POST", base, "-f", `body=${body}`, "-f", `commit_id=${this.pr.head}`, "-f", `path=${at.path}`, "-F", `line=${at.line}`, "-f", `side=${at.side}`];
       const r = await exec("gh", args, { timeout: 60000, on: where() });
       if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-      this.note.set_value(""); this.setTarget(null);
       return "Comment posted";
-    });
+    }, { box: true });
   }
 
   // Your own comment, draft or posted, into the comment box under its thread.
@@ -390,9 +395,8 @@ export default class PrDiff extends View {
     }
     this.post("Edit", cx, async () => {
       await gql(`mutation($id:ID!,$b:String!){ updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id, body:$b}){ clientMutationId } }`, { id: at.edit, b: body });
-      this.note.set_value(""); this.setTarget(null);
       return "Comment updated";
-    });
+    }, { box: true });
   }
 
   deleteDraft(c, cx) {
@@ -903,7 +907,7 @@ export default class PrDiff extends View {
     const label = this.local ? (at.edit ? "Edit your note" : `Note on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side) · goes to your agent when you send`)
       : (at.edit ? "Edit your comment" : (at.reply ? "Reply to this thread" : `Comment on line ${at.line} (${at.side === "LEFT" ? "old" : "new"} side)`))
       + (this.pending ? " · goes into your review in progress" : "");
-    const btns = this.composeBtns().reverse().map(([id, text, width]) => {
+    const btns = [...this.composeBtns()].reverse().map(([id, text, width]) => {
       const add = id === "add" || id === "save";
       return div().w(width).h(BTN_H).flex_none().flex().items_center().justify_center().rounded(6).border_1().cursor_pointer()
         .border_color(add ? t.accent : t.border).bg(add ? t.accent : t.background).text_color(add ? t.background : t.foreground)
@@ -940,7 +944,7 @@ export default class PrDiff extends View {
   line(side, n, t) {
     const path = this.files[this.pick]?.path;
     const picked = !!this.target && this.target.path === path && this.target.line === n && this.target.side === side;
-    const drafted = !!this.pending?.comments.some((c) => c.path === path && c.line === n);
+    const drafted = !!this.pending?.comments.some((c) => c.path === path && c.line === n && c.side === side);
     return h_flex().cursor_pointer().hover((s) => s.bg(t.hover))
       .child(div().w(8).h(ROW).flex_none().text_color(t.accent).child(picked ? "▸" : drafted ? "●" : ""));
   }
